@@ -9,7 +9,7 @@ import {gsBitTiming} from '../browser/hardware.ts';
 const fromHex = value => Uint8Array.from(Buffer.from(value.replaceAll(' ',''),'hex'));
 
 test('browser MBP codec matches the frozen SDK golden vectors including signed 64-bit positions',async () => {
-  const golden = JSON.parse(await readFile(new URL('../protocol/golden.json',import.meta.url)));
+  const golden = JSON.parse(await readFile(new URL('./fixtures/protocol-golden.json',import.meta.url)));
   assert.equal(hex(packet(1,1)),golden.identify_request);
   assert.equal(hex(objects({4098:-1234})),golden.iq_negative_1234ma);
   assert.equal(hex(objects({4106:-1234567890123n})),golden.position_negative_large);

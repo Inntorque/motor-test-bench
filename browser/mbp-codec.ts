@@ -1,4 +1,4 @@
-import schema from '../protocol/schema.json' with {type: 'json'};
+import schema from './protocol-schema.json' with {type: 'json'};
 import {bytes, concat, pack, view, now, sleep} from './bytes.ts';
 export {schema};
 export const O = Object.fromEntries(Object.entries(schema.objects).map(([name, spec]) => [name, spec.id]));

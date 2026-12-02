@@ -73,8 +73,8 @@ export function shaftPowerKw(torqueNm, speedRpm) {
 }
 
 // Motor reference project reports NTC temperature in °C via CAN 0xA2.
-export function motorTemperatureC(device) {
-  const ntc = device?.connected ? device.snapshot?.ntc : null;
+export function motorTemperatureC(device, source: 'ntc' | 'boardNtc' = 'ntc') {
+  const ntc = device?.connected ? device.snapshot?.[source] : null;
   return ntc?.valid === true && !ntc.fault && Number.isFinite(ntc.temp_c) &&
     Number.isFinite(ntc.age_s) && ntc.age_s >= 0 && ntc.age_s <= 1.5
     ? ntc.temp_c : null;
@@ -104,6 +104,31 @@ export function motorLiveCurrents(device, now = Date.now() / 1000) {
     && phaseAge >= 0 && phaseAge <= 1.5;
   const amps = key => phaseLive && Number.isFinite(phase[key]) ? phase[key] / 1000 : null;
   return { iq, ia: amps('ia_mA'), ib: amps('ib_mA'), ic: amps('ic_mA') };
+}
+
+export function motorElectricalSample(device, now = Date.now() / 1000) {
+  const snapshot = device?.connected ? device.snapshot : null;
+  const fresh = stamp => Number.isFinite(stamp) && now - stamp >= 0 && now - stamp <= 1.5;
+  const reading = (stamp,value) => fresh(stamp) && Number.isFinite(value) ? value : null;
+  const {ia,ib,ic} = motorLiveCurrents(device,now);
+  const feedback = snapshot?.feedback, phase = snapshot?.phaseVoltage;
+  const board = snapshot?.boardElectrical;
+  const estimated: string[] = [];
+  const electrical = (key:string, measured:number | null, estimate:number | null) => {
+    if (measured != null) return measured;
+    const value = reading(board?.updated_at,estimate);
+    if (value != null) estimated.push(key);
+    return value;
+  };
+  return {
+    busVoltage:reading(feedback?.updated_at,feedback?.vbus_v),
+    busCurrent:electrical('busCurrent',reading(feedback?.updated_at,feedback?.bus_current_a),board?.estimatedBusCurrentA),
+    phaseIU:ia,phaseIV:ib,phaseIW:ic,
+    phaseVU:electrical('phaseVU',reading(phase?.updated_at,phase?.ua_v),board?.estimatedPhaseVoltageV?.[0]),
+    phaseVV:electrical('phaseVV',reading(phase?.updated_at,phase?.ub_v),board?.estimatedPhaseVoltageV?.[1]),
+    phaseVW:electrical('phaseVW',reading(phase?.updated_at,phase?.uc_v),board?.estimatedPhaseVoltageV?.[2]),
+    estimated,
+  };
 }
 
 export function motorOutputFeedback(device) {

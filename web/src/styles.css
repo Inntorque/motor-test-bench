@@ -246,54 +246,9 @@ h1 {
   align-items: center;
   gap: 12px;
 }
-.test-subject-picker {
-  position: relative;
-  min-width: 0;
-}
-.test-subject-picker > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 260px;
-  list-style: none;
-  white-space: nowrap;
-}
-.test-subject-picker > summary::-webkit-details-marker { display: none; }
-.test-subject-picker > summary > span:first-child { overflow: hidden; text-overflow: ellipsis; }
-.subject-popover {
-  position: absolute;
-  z-index: 50;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 350px;
-  max-width: calc(100vw - 28px);
-  display: grid;
-  gap: 16px;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #fff;
-  box-shadow: 0 8px 28px #202d4026;
-}
-.subject-popover section,
-.subject-popover label { display: grid; gap: 7px; min-width: 0; }
-.subject-popover label { font-size: 13px; color: #43546c; }
-.subject-popover select,
-.subject-popover input {
-  width: 100%;
-  min-width: 0;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: #fff;
-  font: inherit;
-}
-.subject-popover form { display: flex; gap: 6px; margin-top: 8px; }
-.subject-popover form .button { flex-shrink: 0; padding: 8px; font-size: 12px; }
-.subject-popover p { color: var(--muted); font-size: 12px; }
 .record-subject { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
 @media (max-width: 580px) {
-  .test-subject-picker > summary { max-width: 145px; padding: 8px; font-size: 12px; }
+  .subject-trigger { max-width: 145px; padding: 8px; font-size: 12px; }
 }
 .profile-select {
   display: flex;
@@ -3125,7 +3080,7 @@ h1 {
 .motor-current-panel .hw-form-grid { margin-bottom: 10px; }
 .motor-current-panel .hw-output-actions { flex-wrap: wrap; }
 
-.connection-notice[aria-label="一键连接"] {
+.connection-notice {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
@@ -3138,7 +3093,7 @@ h1 {
   font-size: 13px;
   line-height: 1.5;
 }
-.connection-notice[aria-label="一键连接"] p { margin: 0; overflow-wrap: anywhere; }
+.connection-notice p { margin: 0; overflow-wrap: anywhere; }
 .connection-summary { min-width: 0; color: var(--muted); }
 .connection-summary-missing { color: #824625; }
 .connection-summary-ready { color: #347458; }
@@ -3148,7 +3103,8 @@ h1 {
 .connection-details summary { width: fit-content; cursor: pointer; }
 .connection-report { display: grid; gap: 4px; padding-top: 6px; }
 @media (max-width: 768px) {
-  .connection-notice[aria-label="一键连接"] { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px; }
+  .connection-notice { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px; }
+  .connection-actions { flex-wrap: wrap; }
   .connection-actions .primary { flex: 1; }
 }
 
@@ -3164,19 +3120,9 @@ h1 {
 .characteristic-expanded { position: fixed; inset: 16px; z-index: 1000; overflow: auto; background: white; border: 1px solid #a8b7ca; border-radius: 12px; box-shadow: 0 0 0 20px #10233f66; padding: 16px; }
 .characteristic-expanded .characteristic-scroll svg { width: 100%; max-height: calc(100vh - 200px); min-height: 400px; }
 
-.specialized-tests { display: grid; gap: 18px; }
-.specialized-tests .panel { padding: 20px; min-width: 0; }
-.specialized-tests h2, .specialized-tests h3, .specialized-tests h4 { margin: 0 0 14px; }
-.specialized-tests p { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-.special-layout { display: grid; grid-template-columns: minmax(300px, .9fr) minmax(0, 1.4fr); gap: 18px; }
 .special-confirm { display: flex; align-items: flex-start; gap: 9px; margin: 16px 0; font-size: 13px; line-height: 1.7; }
 .special-confirm input { width: 16px; flex: 0 0 16px; height: 16px; margin-top: 3px; }
 .special-problems { color: #9b5c16; font-size: 13px; line-height: 1.8; padding-left: 20px; }
-.specialized-tests table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.specialized-tests th, .specialized-tests td { text-align: left; padding: 10px; white-space: nowrap; border-bottom: 1px solid var(--border); }
-.specialized-tests th { color: #435b76; }
-.specialized-tests summary { cursor: pointer; margin: 15px 0; font-size: 13px; }
-@media (max-width: 1100px) { .special-layout { grid-template-columns: 1fr; } }
 
 .special-preview { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
 .special-preview svg { width: 100%; display: block; margin-top: 12px; font-size: 12px; fill: #435b76; }
@@ -3315,8 +3261,6 @@ h1 {
   .control-area > .coupled-current-panel,
   .control-area > .motor-single-controls { grid-column: 1 / -1; }
 }
-.characteristic-load { display:flex; flex-direction:column; align-items:flex-end; gap:4px; margin:0 0 12px; color:#24364b; font-size:13px; text-align:right; }
-.characteristic-load small { color:#64748b; }
 .torque-characteristics .characteristic-load-svg { font-size:12px; fill:#24364b; font-weight:600; }
 
 /* Six-axis motor chart follows the supplied square-grid performance sheet. */
@@ -3326,7 +3270,7 @@ h1 {
   font-size: 21px;
   font-weight: 400;
 }
-.motor-performance-chart .performance-axis-unit { font-size: 22px; }
+.motor-performance-chart .performance-axis-unit { font-size: 16px; }
 .motor-performance-chart .performance-chart-title { font-family: inherit; font-size: 21px; fill: #252525; }
 .motor-performance-chart .performance-curve-label { font-size: 18px; paint-order: stroke; stroke: white; stroke-width: 3px; stroke-linejoin: round; }
 .characteristic-axis-tools { flex-wrap: wrap; gap: 10px 16px; }

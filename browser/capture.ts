@@ -1,4 +1,4 @@
-import {now,utc,SerialQueue,jsonValue} from './bytes.ts';
+import {now,utc,SerialQueue,jsonText} from './bytes.ts';
 import {stats,fit,performance,thermal,finite} from './metrics.ts';
 export class Capture {
   declare began: number;
@@ -25,7 +25,7 @@ export class Capture {
   write(source,stamp,payload,fields = {}) {
     this.counts[source] = (this.counts[source] || 0) + 1;
     const subject = this.report.testSubject, setup = subject.testSetup || {};
-    this.rows.push({elapsed_s:now() - this.began,pc_recorded_unix_s:utc(),source_received_unix_s:stamp,phase:this.phase,source,...fields,motor_name:subject.motor?.name || '',driver_board_name:subject.driverBoard?.name || '',test_setup_id:setup.id,test_setup_name:setup.name,gearbox_name:setup.gearboxName,has_gearbox:setup.hasGearbox,reduction_ratio:setup.ratio,measurement_axis:setup.axis,measured_object_mass_kg:setup.massKg,measured_object_volume_L:setup.volumeL,payload_json:JSON.stringify(jsonValue(payload))});
+    this.rows.push({elapsed_s:now() - this.began,pc_recorded_unix_s:utc(),source_received_unix_s:stamp,phase:this.phase,source,...fields,motor_name:subject.motor?.name || '',driver_board_name:subject.driverBoard?.name || '',test_setup_id:setup.id,test_setup_name:setup.name,gearbox_name:setup.gearboxName,has_gearbox:setup.hasGearbox,reduction_ratio:setup.ratio,measurement_axis:setup.axis,measured_object_mass_kg:setup.massKg,measured_object_volume_L:setup.volumeL,payload_json:jsonText(payload)});
   }
   sensor(stamp,torque,speed,sequence,payload) {
     if (!finite(torque) || !finite(speed)) return;

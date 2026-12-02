@@ -12,8 +12,9 @@ export const hex = (value: Iterable<number>) => [...value].map(n => n.toString(1
 export const view = (value: Uint8Array) => new DataView(value.buffer, value.byteOffset, value.byteLength);
 export const random32 = () => crypto.getRandomValues(new Uint32Array(1))[0] || 1;
 export const random64 = () => (BigInt(random32()) << 32n) | BigInt(random32());
-export const jsonValue = (value: unknown) => JSON.parse(JSON.stringify(value, (_, item) =>
-  typeof item === 'bigint' ? item.toString() : item instanceof Uint8Array ? hex(item) : item));
+export const jsonText = (value: unknown) => JSON.stringify(value, (_, item) =>
+  typeof item === 'bigint' ? item.toString() : item instanceof Uint8Array ? hex(item) : item);
+export const jsonValue = (value: unknown) => JSON.parse(jsonText(value));
 export function pack(format: string, ...values: (number | bigint | boolean)[]) {
   const widths: Record<string, number> = {B: 1, H: 2, I: 4, i: 4, Q: 8, q: 8, f: 4};
   const data = new Uint8Array([...format].reduce((size, field) => size + widths[field], 0));

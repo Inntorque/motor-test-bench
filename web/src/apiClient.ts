@@ -1,5 +1,15 @@
-export interface ApiOptions extends RequestInit {forceNetwork?: boolean}
 import {cachedResponse} from './deviceStore.ts';
+import type {Bench} from '../../browser/bench.ts';
+
+export class StopConfirmationError extends Error {
+  readonly safety: ReturnType<Bench['safety']>;
+  constructor(safety: ReturnType<Bench['safety']>) {
+    super(`关闭未全部确认：${safety.errors?.join('；')||safety.reason}`);
+    this.safety=safety;
+  }
+}
+
+export interface ApiOptions extends RequestInit {forceNetwork?: boolean}
 
 let clientRequest: (url: RequestInfo | URL,options?: ApiOptions) => Promise<Response>;
 export function apiFetch(url: RequestInfo | URL,options: ApiOptions={}) {
@@ -44,7 +54,7 @@ export function installApiClient() {
     const stop=method==='POST' && (path.endsWith('/stop')&&!path.startsWith('/api/recordings/')&&!path.startsWith('/api/specialized/')
       ||path.startsWith('/api/supplies/')&&path.endsWith('/output')&&data.on===false);
     const energizing=method==='POST' && (startRoutes.has(path)
-      ||path.startsWith('/api/supplies/')&&path.endsWith('/output')&&data.on===true);
+      ||(path.startsWith('/api/supplies/')&&path.endsWith('/output')||path==='/api/brake-current/fixed-output')&&data.on===true);
     try {
       let response=receive(await nativeFetch(url,{...options,headers}));
       if(stop&&response.status===403){
@@ -71,7 +81,7 @@ export function installApiClient() {
           if(!state.ok)throw new Error('停机状态读取失败，结果未确认');
           safety=await state.json();
         }while(safety.stopping&&performance.now()<deadline);
-        if(safety.stopping||safety.blocked)throw new Error(`关闭未全部确认：${safety.errors?.join('；')||safety.reason}`);
+        if(safety.stopping||safety.blocked)throw new StopConfirmationError(safety);
         const target=path.startsWith('/api/supplies/')?path.replace('/output','/read')
           :path.replace('/stop','/status');
         const readOptions=target.endsWith('/read')?{method:'POST',headers:{'X-MotorBench-Token':token},body:'{}'}:{};

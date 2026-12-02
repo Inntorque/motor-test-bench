@@ -34,9 +34,9 @@ export function zqwlConfig(func, data) {
   const body = new Uint8Array(16); body.set(data.slice(0,16));
   return concat(Uint8Array.of(0x49,0x3b,func,0x57), body, Uint8Array.of(0x45,0x2e));
 }
-export function zqwlFrame(id, data) {
+export function zqwlFrame(id, data, singleShot = true) {
   if (!Number.isInteger(id) || id < 0 || id > 0x7ff || data.length > 8) throw new Error('Classic CAN standard frame required');
-  return concat(Uint8Array.of(0x5a,data.length,0x40,0,0,id >> 8,id & 255), data, Uint8Array.of(0xa5));
+  return concat(Uint8Array.of(0x5a,data.length,singleShot ? 0x40 : 0,0,0,id >> 8,id & 255), data, Uint8Array.of(0xa5));
 }
 export class ZqwlDecoder {
   declare heartbeat: Uint8Array<ArrayBuffer> | undefined;
@@ -117,11 +117,11 @@ export class CanTransport {
     }
     this.closed = false;
   }
-  send(id, data) {
+  send(id, data, singleShot = true) {
     if (this.closed) return Promise.reject(new Error('CAN 未连接'));
     return this.queue.run(async () => {
       if (this.interface === 'gs_usb') return this.io.call('usb-send',{device:this.device,id,data});
-      await this.io.call('serial-write',{device:this.device,data:this.interface === 'slcan' ? slcanFrame(id,data) : zqwlFrame(id,data)});
+      await this.io.call('serial-write',{device:this.device,data:this.interface === 'slcan' ? slcanFrame(id,data) : zqwlFrame(id,data,singleShot)});
       await sleep(.3);
     });
   }
@@ -150,6 +150,23 @@ export class ModbusRtu {
       this.opened = true;
     } catch (error) { this.remove(); throw error; }
   }
+  private async readReply(frame: Uint8Array, writing: boolean) {
+    const silent = Math.max(.0035,3.5 * (9 + Number(this.config.stopbits || 1)) / Number(this.config.baud || 9600));
+    const remaining = silent - (now() - this.lastFrame);
+    if (remaining > 0) await sleep(remaining * 1000);
+    this.buffer = new Uint8Array();
+    await this.io.call('serial-write',{device:this.device,data:frame});
+    const deadline = now() + .8;
+    let expected = 0;
+    while (now() < deadline) {
+      if (this.buffer.length >= 2 && this.buffer[1] & 0x80) expected = 5;
+      else if (this.buffer.length >= 3) expected = writing ? 8 : this.buffer[2] + 5;
+      if (expected && this.buffer.length >= expected) break;
+      await sleep(1);
+    }
+    this.lastFrame = now();
+    return this.buffer.slice(0,expected || this.buffer.length);
+  }
   exchange(func: 1 | 2, register: number, count?: number, values?: (number | boolean)[]): Promise<boolean[]>;
   exchange(func: 3 | 4, register: number, count?: number, values?: (number | boolean)[]): Promise<number[]>;
   exchange(func: 5 | 6 | 16, register: number, count?: number, values?: (number | boolean)[]): Promise<[]>;
@@ -162,28 +179,20 @@ export class ModbusRtu {
         const value = func === 5 ? (values[0] ? 0xff00 : 0) : values[0] as number;
         body = Uint8Array.of(address,func,register >> 8,register & 255,value >> 8,value & 255);
       } else if (func === 16) body = concat(Uint8Array.of(address,func,register >> 8,register & 255,values.length >> 8,values.length & 255,values.length * 2),Uint8Array.from(values.flatMap(value => [(value as number) >> 8,(value as number) & 255])));
-      const silent = Math.max(.0035,3.5 * (9 + Number(this.config.stopbits || 1)) / Number(this.config.baud || 9600));
-      const remaining = silent - (now() - this.lastFrame);
-      if (remaining > 0) await sleep(remaining * 1000);
-      this.buffer = new Uint8Array();
-      const frame = concat(body,crc16(body));
-      await this.io.call('serial-write',{device:this.device,data:frame});
-      const deadline = now() + .8;
-      let expected = 0;
-      while (now() < deadline) {
-        if (this.buffer.length >= 2 && this.buffer[1] & 0x80) expected = 5;
-        else if (this.buffer.length >= 3) expected = [5,6,16].includes(func) ? 8 : this.buffer[2] + 5;
-        if (expected && this.buffer.length >= expected) break;
-        await sleep(1);
+      const frame = concat(body,crc16(body)), writing = [5,6,16].includes(func);
+      const readBytes = func <= 2 ? Math.ceil(count / 8) : count * 2;
+      let reply = await this.readReply(frame,writing);
+      const validCrc = (data: Uint8Array) => hex(crc16(data.slice(0,-2))) === hex(data.slice(-2));
+      if (!writing && reply.length === readBytes + 5 && reply[0] === address && reply[1] === func &&
+          reply[2] === readBytes && !validCrc(reply)) {
+        reply = await this.readReply(frame,false);
       }
-      this.lastFrame = now();
-      const reply = this.buffer.slice(0,expected || this.buffer.length);
       if (reply.length < 5) throw new Error('RS485 无有效回复，请核对地址、波特率、停止位和 A/B 接线');
-      if (hex(crc16(reply.slice(0,-2))) !== hex(reply.slice(-2))) throw new Error('Modbus CRC 校验失败');
+      if (!validCrc(reply)) throw new Error('Modbus CRC 校验失败');
       if (reply[0] !== address) throw new Error('Modbus 设备地址不匹配');
       if (reply[1] & 0x80) throw new Error(`Modbus 异常码 ${reply[2]}`);
       if (reply[1] !== func) throw new Error('Modbus 功能码不匹配');
-      if ([5,6,16].includes(func)) {
+      if (writing) {
         if (hex(reply.slice(0,6)) !== hex(body.slice(0,6))) throw new Error('Modbus 写入读回不匹配');
         return [];
       }
