@@ -118,39 +118,6 @@ time {
   margin-bottom: 54px;
   color: #1b273a;
 }
-.brand > div {
-  font-size: 23px;
-  font-weight: 780;
-  letter-spacing: -0.9px;
-}
-.brand > div > span {
-  display: block;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 1.55px;
-  color: #8994a3;
-  margin-top: 4px;
-}
-.brand-mark {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  transform: skewY(-17deg);
-  height: 33px;
-}
-.brand-mark i {
-  display: block;
-  width: 5px;
-  height: 23px;
-  background: var(--accent);
-  border-radius: 1px;
-}
-.brand-mark i:nth-child(2) {
-  height: 32px;
-}
-.brand-mark i:nth-child(3) {
-  height: 18px;
-}
 .nav-label {
   font-size: 13px;
   letter-spacing: 1.4px;
@@ -1364,13 +1331,6 @@ h1 {
     padding-left: 10px;
     padding-right: 10px;
   }
-  .brand > div {
-    font-size: 20px;
-  }
-  .brand > div > span {
-    font-size: 10px;
-    letter-spacing: 1.25px;
-  }
   .brand {
     gap: 8px;
     padding: 0 7px;
@@ -1470,7 +1430,6 @@ h1 {
     padding: 0;
     margin-bottom: 42px;
   }
-  .brand > div,
   .nav-label,
   .version,
   .nav-count {
@@ -1656,27 +1615,6 @@ h1 {
   .brand {
     margin: 0;
     gap: 7px;
-  }
-  .brand > div {
-    display: block;
-    font-size: 19px;
-  }
-  .brand > div > span {
-    display: none;
-  }
-  .brand-mark {
-    height: 23px;
-    gap: 2px;
-  }
-  .brand-mark i {
-    width: 4px;
-    height: 17px;
-  }
-  .brand-mark i:nth-child(2) {
-    height: 24px;
-  }
-  .brand-mark i:nth-child(3) {
-    height: 14px;
   }
   .sidebar nav {
     display: flex;

@@ -118,6 +118,11 @@ try {
     assert.ok(layout.main.top < layout.height, JSON.stringify(layout));
     assert.equal(await page.locator('.page-header').isVisible(),false,'bench has no second toolbar row');
     assert.ok(await page.locator('.sidebar').evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.clientHeight<=40),'single toolbar must fit the window');
+    assert.ok(await page.locator('.brand img').evaluate(img=>{
+      const box=img.getBoundingClientRect(), bar=img.closest('.sidebar').getBoundingClientRect();
+      return img.naturalWidth>0 && box.width>0 && Math.abs(box.height-box.width*img.naturalHeight/img.naturalWidth)<1
+        && box.top>=bar.top && box.bottom<=bar.bottom && box.right<=document.querySelector('.sidebar nav').getBoundingClientRect().left;
+    }),'toolbar logo must be loaded, fully visible and proportional');
     assert.equal(await page.locator('.test-subject-picker:visible').count(),1);
     await page.getByRole('button',{name:'选择电机和驱动板'}).click();
     assert.ok(await page.getByRole('dialog',{name:'电机与驱动板'}).evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight;}),'subject picker must stay on screen');

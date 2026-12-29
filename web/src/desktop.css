@@ -48,9 +48,9 @@
     display: flex; flex-flow: row nowrap; align-items: center; gap: 10px;
     border: 0; border-bottom: 1px solid #d8e1ec; background: white;
   }
-  .hardware-app .sidebar .brand { display: flex; visibility: visible; margin: 0 12px 0 0; padding: 0; flex-shrink: 0; align-items: center; gap: 7px; }
-  .brand > div { display: block; font-size: 17px; letter-spacing: -.6px; color: #1a324c; font-weight: 720; }
-  .brand > div > span, .brand-mark, .nav-label, .version, .page-footer { display: none; }
+  .hardware-app .sidebar .brand { display: flex; visibility: visible; height: 100%; margin: 0 10px 0 0; padding: 0; flex-shrink: 0; align-items: center; }
+  .brand img { display: block; width: clamp(92px, 11vw, 140px); height: auto; }
+  .nav-label, .version, .page-footer { display: none; }
   .hardware-app .sidebar nav { display: flex; flex-wrap: nowrap; gap: 3px; height: 100%; align-items: stretch; }
   .hardware-app .sidebar .nav-item {
     display: flex; align-items: center; width: auto; margin: 0; padding: 0 13px; gap: 7px; color: #4e627c;
@@ -347,11 +347,10 @@
     .control-area .coupled-current-panel :is(.hw-form-grid input,.hw-form-grid select,.coupled-mode select,.hw-output-actions .button,.fixed-brake .button) { min-height: 31px; font-size: 13px; padding: 5px 7px; }
     .control-area .coupled-current-panel .stage-progress { margin-top: 10px; padding: 7px 0; }
   }
-  @media (min-width: 1001px) and (max-width: 1150px) {
+  @media (max-width: 1150px) {
     .desktop-data-folder .folder-label { display: none; }
   }
   @media (max-width: 1060px) {
-    .hardware-app .sidebar .brand > div, .desktop-data-folder .folder-label { display: none; }
     .desktop-toolbar .test-subject-picker { max-width: 142px; }
     .device-strip { gap: 2px; min-height: 29px; }
     .device-strip button { padding: 3px 5px; font-size: 11px; }
@@ -374,7 +373,7 @@
     .sx-suite .sx-toolbar { margin-top: 0; padding-bottom: 6px; }
   }
   @media (max-width: 900px) {
-    .hardware-app .sidebar .brand, .hardware-app .sidebar .nav-item svg, .hardware-app .sidebar .nav-count { display: none; }
+    .hardware-app .sidebar .nav-item svg, .hardware-app .sidebar .nav-count { display: none; }
     .hardware-app .sidebar .nav-item { padding: 0 7px; }
     .desktop-toolbar .test-subject-picker { max-width: 135px; }
     .desktop-toolbar > select { width: 94px; padding-inline: 5px; }

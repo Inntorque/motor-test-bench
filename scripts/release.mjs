@@ -28,6 +28,9 @@ try{
   await cp(join(root,'desktop/update-source.json'),join(portable,'update-source.json'));
   await cp(join(root,'docs/portable-deployment.md'),join(portable,'使用说明.md'));
   if(platform==='linux'){
+    // An unprivileged copy beside Electron overrides the host's configured helper.
+    // Portable installations use Ubuntu user namespaces or CHROME_DEVEL_SANDBOX.
+    await rm(join(app,'chrome-sandbox'));
     await cp(join(root,'desktop/setup-ubuntu.sh'),join(portable,'首次配置Ubuntu.sh'));await chmod(join(portable,'首次配置Ubuntu.sh'),0o755);
     await writeFile(join(portable,'启动测功机.sh'),'#!/bin/sh\nset -eu\nROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$ROOT/测功机" "$@"\n');await chmod(join(portable,'启动测功机.sh'),0o755);
   }

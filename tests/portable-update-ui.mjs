@@ -38,7 +38,11 @@ async function open(){
  child=spawn(join(root,launcher),[`--remote-debugging-port=${debugPort}`,`--inspect=${inspectorPort}`,...(process.platform==='linux'?['--ozone-platform=x11']:[])],{env:{...process.env,INNTORQUE_TEST_PROFILE:join(root,'config')},stdio:['ignore','pipe','pipe']});
  exit=new Promise(done=>child.once('exit',(code,signal)=>done({code,signal})));let diagnostic='';child.stderr.on('data',d=>diagnostic+=d);
  await until(async()=>{
-   if(child.exitCode!==null)throw new Error(`launcher exited ${child.exitCode}: ${diagnostic}`);
+   if(child.exitCode!==null){
+     const log=await readFile(join(root,'logs/application.log'),'utf8').catch(()=>'');
+     const fatal=log.split('\n').filter(line=>line.includes('FATAL:')).at(-1);
+     throw new Error(`launcher exited ${child.exitCode}: ${diagnostic}\n${fatal||''}`);
+   }
    try{const r=await fetch(`http://127.0.0.1:${debugPort}/json/version`);return r.ok;}catch{return false;}
  },'portable app did not open');
  browser=await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);
@@ -115,6 +119,10 @@ try {
    const {extract}=await import(pathToFileURL(requireDesktop.resolve('@electron-internal/extract-zip')).href);
    await mkdir(root);
    await extract(sourcePath,{dir:root});
+ }
+ if(process.platform==='linux'){
+   await assert.rejects(lstat(join(root,'versions',version,'chrome-sandbox')),{code:'ENOENT'},
+     'a per-version sandbox helper would shadow the configured system helper');
  }
  await writeFile(join(root,'release-public-key.pem'),publicKey.export({type:'spki',format:'pem'}));
  await mkdir(join(root,'测功数据'),{recursive:true});await writeFile(join(root,'测功数据/preserve.txt'),'measurements must survive');

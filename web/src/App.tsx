@@ -29,7 +29,7 @@ import {
 } from "./records.ts";
 import { toCsv, formatDuration, shaftPowerKw as calculateShaftPowerKw, motorTemperatureC, motorTargetCurrentA, motorLiveCurrents, motorElectricalSample } from "./model.ts";
 const DESKTOP = Boolean(globalThis.window?.inntorqueDesktop);
-const appIcon = new URL('../../desktop/icon.svg',import.meta.url).href;
+const brandLogo = new URL('./inntorque-logo.png', import.meta.url).href;
 
 const MAX_SAMPLES = 1500;
 const SENSOR_POLL_MS = 50;
@@ -1110,15 +1110,7 @@ export default function App() {
           }}
           aria-label="Inntorque 扭矩工作台"
         >
-          {DESKTOP && <img className="app-icon" src={appIcon} alt="" width={26} height={26} />}
-          <span className="brand-mark">
-            <i />
-            <i />
-            <i />
-          </span>
-          <div>
-            Inntorque<span>TEST & MEASUREMENT</span>
-          </div>
+          <img src={brandLogo} alt="Inntorque" width={2090} height={396} />
         </a>
         <div className="nav-label">工作空间</div>
         <nav aria-label="主导航">
