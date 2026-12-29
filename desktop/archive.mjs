@@ -1,5 +1,16 @@
-import {mkdir, open, writeFile, rename, rm} from 'node:fs/promises';
+import {constants, mkdir, open, writeFile, rename, rm} from 'node:fs/promises';
 import {dirname, resolve} from 'node:path';
+
+// Windows append-only handles cannot reliably truncate a failed batch.
+async function appendAt(handle, size, content) {
+  const bytes=Buffer.from(content);
+  for(let offset=0;offset<bytes.length;){
+    const {bytesWritten}=await handle.write(bytes,offset,bytes.length-offset,size+offset);
+    if(!bytesWritten)throw new Error('记录文件写入没有进展');
+    offset+=bytesWritten;
+  }
+  await handle.sync();
+}
 
 export class DataArchive {
   constructor(directory,renderChart,onComplete) { this.onComplete=onComplete; this.directory = directory; this.renderChart=renderChart; this.sessions = new Map(); this.queue = Promise.resolve(); }
@@ -35,7 +46,7 @@ export class DataArchive {
         if(!/^[a-f0-9]{32}$/.test(summary.id))throw new Error('曲线标识无效');
         const characteristicPoints=(report.characteristicPoints || []).filter(point=>point.runId===summary.id);
         if(!characteristicPoints.length)continue;
-        const svg=await this.renderChart({...summary,mode:'torque_sweep',running:false,characteristicSchema:2,characteristicPoints});
+        const svg=await this.renderChart({...summary,running:false,characteristicSchema:2,characteristicPoints});
         const chart=resolve(session.directory,`特性图-${summary.id}.svg`);
         await writeFile(chart+'.tmp',svg);
         await rename(chart+'.tmp',chart);
@@ -54,13 +65,14 @@ export class DataArchive {
       if (part !== session.part || typeof csv !== 'string' || typeof jsonl !== 'string' || typeof measurements !== 'string' || typeof characteristics !== 'string') throw new Error('记录数据顺序无效');
       const handles = [], resumedFiles = {};
       const results = await Promise.allSettled([['timeline.csv',csv],['timeline.jsonl',jsonl],['measurements.csv',measurements],['characteristics.csv',characteristics]].map(async ([name, body]) => {
-        const handle = await open(resolve(session.directory,name),'a+');
+        const handle = await open(resolve(session.directory,name),constants.O_CREAT|constants.O_RDWR);
+        const entry={handle};
+        handles.push(entry);
         const {size} = await handle.stat();
+        entry.size=size;
         const content=(size===0 ? csvHeaders?.[name] ?? '' : '')+body;
-        handles.push({handle,size});
         if (size===0 && part>0) resumedFiles[name]=part;
-        await handle.writeFile(content);
-        await handle.sync();
+        await appendAt(handle,size,content);
       }));
       try {
         const failed = results.find(result=>result.status==='rejected');
@@ -68,7 +80,9 @@ export class DataArchive {
         Object.assign(session.resumedFiles,resumedFiles);
         session.part++;
       } catch (error) {
-        for (const {handle,size} of handles) await handle.truncate(size);
+        const rollback=await Promise.allSettled(handles.filter(f=>f.size!=null).map(f=>f.handle.truncate(f.size)));
+        const failure=rollback.find(result=>result.status==='rejected');
+        if(failure)throw new Error(`写入失败且回滚未完成：${failure.reason.message}`,{cause:error});
         throw error;
       } finally {
         await Promise.all(handles.map(({handle})=>handle.close()));
@@ -110,10 +124,10 @@ export class ParameterCsv {
         await handle.close();
         this.file=file;this.id=id;this.part=1;this.header=body;this.restartedAtPart=null;
       } else {
-        const handle=await open(file,'a+');
+        const handle=await open(file,constants.O_CREAT|constants.O_RDWR);
         try {
           const {size}=await handle.stat();
-          try {await handle.writeFile((size===0 ? this.header : '')+body);await handle.sync();}
+          try {await appendAt(handle,size,(size===0 ? this.header : '')+body);}
           catch(error) {await handle.truncate(size);throw error;}
           if(size===0)this.restartedAtPart=part;
           this.part++;

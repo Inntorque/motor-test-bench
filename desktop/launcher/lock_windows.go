@@ -28,8 +28,10 @@ func lockRoot(root string) (*os.File, error) {
 	}
 	return f, nil
 }
-func showError(message string) {
+func showError(message string) { showMessage(message, 0x10) }
+func showInfo(message string)  { showMessage(message, 0x40) }
+func showMessage(message string, icon uintptr) {
 	m, _ := syscall.UTF16PtrFromString(message)
 	title, _ := syscall.UTF16PtrFromString("Inntorque 测功机")
-	messageBox.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(title)), 0x10)
+	messageBox.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(title)), icon)
 }

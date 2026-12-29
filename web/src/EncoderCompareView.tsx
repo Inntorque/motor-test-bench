@@ -5,9 +5,7 @@ import './EncoderCompareView.css';
 import {EncoderBins} from './encoderBins.ts';
 import {useChartVisibility} from './useChartVisibility.ts';
 
-// User-confirmed encoder-to-output reduction ratio; this view does not reuse
-// the motor profile value because the requested ratio differs from it.
-const ENCODER_RATIO=9.78;
+
 const AXIS_KEY='motor-bench:characteristic:limits';
 const SAMPLE_MS=100;
 const MAX_POINTS=12000;
@@ -80,8 +78,8 @@ function EncoderCompareView({sensor,motor}) {
   const torque=sensorFresh?finite(sensorSnapshot?.torque):null;
   const sensorRpmRaw=sensorFresh?finite(sensorSnapshot?.speed):null;
   const sensorRpm=sensorRpmRaw==null?null:Math.abs(sensorRpmRaw);
-  const encoderRotorRpm=encoderFresh?finite(feedback?.speed_rpm):null;
-  const encoderRpm=encoderRotorRpm==null?null:Math.abs(encoderRotorRpm)/ENCODER_RATIO;
+  const outputRpm=encoderFresh?finite(feedback?.speed_rpm):null;
+  const encoderRpm=outputRpm==null?null:Math.abs(outputRpm);
   const temperature=motorTemperatureC(motor);
   const difference=sensorRpm!=null&&encoderRpm!=null?sensorRpm-encoderRpm:null;
   const differencePct=difference!=null&&encoderRpm>=.5?difference/encoderRpm*100:null;
@@ -155,9 +153,11 @@ function EncoderCompareView({sensor,motor}) {
     <div className="encoder-compare-head">
       <div>
         <h2>编码器 / 输出轴对比</h2>
-        <p>横轴为制动扭矩，量程与特性图一致（0–{axisMax} N·m）；曲线按扭矩分箱平均。温度来自电机 NTC，仅显示真实设备反馈，不参与控制。</p>
+        <p>横轴为制动扭矩，量程与特性图一致（0–{axisMax} N·m），按扭矩分箱平均。电机 NTC 温度仅供查看。</p>
       </div>
-      <span className="encoder-badge">实时同步 · 10 Hz</span>
+      <span className="encoder-badge" data-live={sensorFresh&&encoderFresh}>
+        {sensorFresh&&encoderFresh?'实时同步 · 10 Hz':'等待两路有效反馈'}
+      </span>
     </div>
     <div className="encoder-cards">
       <article className="encoder-card">
@@ -178,10 +178,10 @@ function EncoderCompareView({sensor,motor}) {
       <article className="encoder-card">
         <span>编码器推算输出转速</span>
         <strong>{show(encoderRpm,1)}{encoderRpm!=null&&<small>rpm</small>}</strong>
-        <em>转子 {show(encoderRotorRpm==null?null:Math.abs(encoderRotorRpm),0)} rpm ÷ 9.78 · {encoderStatus}</em>
+        <em>输出轴 · FOC v4 · {encoderStatus}</em>
       </article>
     </div>
-    <p className="encoder-diff">差值（扭矩传感器 − 编码器）：{diffText} <span>转速均取幅值 · 减速比 9.78</span></p>
+    <p className="encoder-diff">差值（扭矩传感器 − 编码器）：{diffText} <span>转速均取幅值 · 输出轴直读</span></p>
     <EncoderChart chart={chart} torqueMax={torqueMax}/>
     <div className="encoder-legend">
       <span><i style={{background:'#318978'}}/>扭矩传感器输出转速 rpm（左轴）</span>

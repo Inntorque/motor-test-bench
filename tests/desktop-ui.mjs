@@ -41,6 +41,8 @@ try {
   assert.equal(await app.evaluate(()=>globalThis.openedDataDirectory),dataDirectory);
   const health = await page.evaluate(async () => (await fetch('/api/v1/health')).json());
   assert.equal(Object.values(health.channels).some(channel => channel.connected), false);
+  for(const name of ['停止电机输出','停止两路输出'])
+    assert.ok(await page.getByRole('button',{name,exact:true}).isDisabled(),name);
   assert.equal(await page.evaluate(async () => (await fetch('/api/desktop/close-ready')).json().then(result => result.ready)), true);
 
   const parameterDir=resolve(profile,'运行数据');
@@ -98,8 +100,8 @@ try {
   assert.equal(await picker.getByRole('combobox',{name:'测试电机'}).inputValue(),'');
   await clickPicker('关闭');
 
-  await page.getByLabel('电机输出模式',{exact:true}).selectOption('current_loop');
-  await page.locator('.coupled-current-panel').getByLabel('目标 Iq / A 峰值',{exact:true}).fill('1.25');
+  await page.getByLabel('电机输出模式',{exact:true}).selectOption('current');
+  await page.locator('.coupled-current-panel').getByLabel('目标 Iq / A',{exact:true}).fill('1.25');
   const windowTitle=await app.evaluate(({BrowserWindow,app})=>({title:BrowserWindow.getAllWindows()[0].getTitle(),version:app.getVersion()}));
   assert.equal(windowTitle.title,`Inntorque 测功机 ${windowTitle.version}`);
   for (const [width,height] of [[1600,1000],[1366,768],[1024,768],[800,600],[720,480]]) {
@@ -195,22 +197,18 @@ try {
   assert.ok(await page.evaluate(()=>document.querySelector('main').scrollWidth-document.querySelector('main').clientWidth)<=1);
   assert.ok(await page.locator('.control-area').evaluate(el=>el.scrollHeight<=el.clientHeight+1),'small-window controls must fit without scrolling');
   assert.ok(await page.locator('.coupled-current-panel').evaluate(el=>el.scrollHeight<=el.clientHeight+1),'common controls must not be clipped');
-  const fixedBrake=page.getByRole('spinbutton',{name:'固定制动力矩 N·m',exact:true});
+  const fixedBrake=page.getByRole('spinbutton',{name:'制动力矩 / N·m',exact:true});
   await fixedBrake.fill('0.75');
   assert.equal(await fixedBrake.inputValue(),'0.75');
   assert.equal(await page.getByRole('button',{name:'开启制动',exact:true}).isDisabled(),true);
   await page.screenshot({path:resolve(output,'fixed-brake-small.png')});
-  await page.getByRole('button',{name:'诊断读数',exact:true}).click();
-  await page.getByRole('dialog',{name:'诊断读数'}).waitFor();
-  await page.getByRole('dialog',{name:'诊断读数'}).getByText('制动器励磁电流 · 回读',{exact:true}).waitFor();
-  await page.keyboard.press('Escape');
-  await page.getByRole('button',{name:'电机独立控制',exact:true}).click();
-  await page.getByRole('dialog',{name:'电机独立控制'}).waitFor();
-  await page.getByRole('button',{name:'开始电流步进',exact:true}).waitFor();
-  const independent=page.getByRole('dialog',{name:'电机独立控制'});
-  await independent.getByRole('spinbutton',{name:'目标 Iq / A 峰值',exact:true}).fill('1');
-  assert.equal(await independent.getByRole('button',{name:'启动独立电流环',exact:true}).isDisabled(),true);
-  await page.keyboard.press('Escape');
+  const selector=page.getByLabel('电机输出模式',{exact:true});
+  assert.deepEqual(await selector.locator('option').allTextContents(),['速度模式','电流模式','MIT 模式','循环 MIT 模式']);
+  await selector.selectOption('mit_cycle');
+  await page.getByLabel('端点 A / °').waitFor();
+  await page.getByLabel('端点 B / °').waitFor();
+  await selector.selectOption('current');
+  assert.equal(await page.getByRole('button',{name:'启动电流模式',exact:true}).isDisabled(),true);
   await page.screenshot({path:resolve(output,'controls-small.png')});
   await page.getByRole('combobox',{name:'工作区视图',exact:true}).selectOption('chart');
 
@@ -242,9 +240,7 @@ try {
   await command('/test-subjects/select',{motorId:motor.id,driverBoardId:driver.id,testSetupId:setup.id});
   const setFixtureOutput=on=>page.evaluate(on=>{
     const board=window.__serialFixture.board;
-    board.mode=on ? 1 : 0;
-    board.state=on ? 2 : 0;
-    board.publish();
+    board.state=on ? 11 : 8;
   },on);
   const waitForRunFile=running=>expect.poll(()=>page.evaluate(async expected=>{
     const state=await (await fetch('/api/desktop/parameters')).json();

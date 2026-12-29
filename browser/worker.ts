@@ -4,7 +4,7 @@ import {Bench} from './bench.ts';
 import {jsonValue} from './bytes.ts';
 let engine: Bench,ready: Promise<void>;
 const pending = new Map(), subscriptions = new Map(); let nextIo = 0;
-const emit = (event,data) => postMessage({kind:'event',event,data:jsonValue(data)});
+const emit = (event,data) => postMessage({kind:'event',event,data});
 const io: DeviceIo = {
   call(method: IoMethod,args: IoArguments) {
     const id = ++nextIo;
@@ -40,7 +40,7 @@ self.addEventListener('message',(event: MessageEvent<MainToWorker>) => {
       try {
         const result = await engine.request(message.path,message.method,message.body,message.headers);
         const status = result?.httpStatus || 200;
-        postMessage({kind:'response',id:message.id,status,result:jsonValue(result),epoch:engine.epoch || 0});
+        postMessage({kind:'response',id:message.id,status,result:result?.file?result:jsonValue(result),epoch:engine.epoch || 0});
       } catch (error) {postMessage({kind:'response',id:message.id,status:400,result:{error:error.message},epoch:engine.epoch || 0});}
     })().catch(error => postMessage({kind:'response',id:message.id,status:503,result:{error:error.message}}));
   }

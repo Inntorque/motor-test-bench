@@ -18,26 +18,42 @@ export function verifiedRelease(envelope,key,{platform=process.platform,arch=pro
   if(new URL(release.url).protocol!=='https:')throw new Error('更新地址必须使用 HTTPS');
   return release;
 }
-async function get(url,{timeout=30000}={},fetcher=fetch) {
+async function get(url,{timeout=30000,label='更新服务'}={},fetcher=fetch) {
   if(new URL(url).protocol!=='https:')throw new Error('更新地址必须使用 HTTPS');
   const response=await fetcher(url,{signal:AbortSignal.timeout(timeout),headers:{'User-Agent':'InntorqueBench'}});
-  if(!response.ok)throw new Error(`更新服务返回 ${response.status}`);
+  if(!response.ok)throw new Error(`${label}请求失败（HTTP ${response.status}）`);
   if(new URL(response.url).protocol!=='https:')throw new Error('更新重定向未使用 HTTPS');
   return response;
 }
+async function readJson(response,label) {
+  const chunks=[];
+  let size=0;
+  for await(const chunk of response.body){
+    size+=chunk.length;
+    if(size>1024*1024)throw new Error(`${label}过大`);
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
 export class UpdateService {
-  constructor({root,version,platform=process.platform,arch=process.arch,request,fetcher=fetch}) {
+  constructor({root,version,platform=process.platform,arch=process.arch,request,fetcher}) {
     Object.assign(this,{root,version,platform,arch});this.request=request||((url,options)=>get(url,options,fetcher));this.busy=false;this.available=null;
   }
   async check() {
+    this.available=null;
+    this.missingManifest=null;
     const config=JSON.parse(await readFile(join(this.root,'update-source.json'),'utf8'));
     if(!config.repository||!/^[-\w.]+\/[-\w.]+$/.test(config.repository))throw new Error('未配置有效的发布仓库');
+    const latest=await readJson(await this.request(`https://api.github.com/repos/${config.repository}/releases/latest`,{label:'GitHub 发布信息'}),'发布信息');
+    if(typeof latest?.tag_name!=='string'||!latest.tag_name||latest.draft||latest.prerelease||!Array.isArray(latest.assets))throw new Error('正式发布信息无效');
     const name=`update-${this.platform}-${this.arch}.json`;
-    const url=`https://github.com/${config.repository}/releases/latest/download/${name}`;
-    const response=await this.request(url);const chunks=[];let size=0;
-    for await(const chunk of response.body){size+=chunk.length;if(size>1024*1024)throw new Error('更新清单过大');chunks.push(chunk);}
-    const text=Buffer.concat(chunks).toString('utf8');
-    const envelope=JSON.parse(text),key=await readFile(join(this.root,'release-public-key.pem'));
+    if(!latest.assets.some(asset=>asset.name===name && asset.state==='uploaded')){
+      this.missingManifest={tag:latest.tag_name,name};
+      return null;
+    }
+    const url=`https://github.com/${config.repository}/releases/download/${encodeURIComponent(latest.tag_name)}/${name}`;
+    const envelope=await readJson(await this.request(url,{label:'签名更新清单'}),'更新清单');
+    const key=await readFile(join(this.root,'release-public-key.pem'));
     const release=verifiedRelease(envelope,key,this);
     this.available=isNewer(release.version,this.version)?{release,envelope}:null;
     return this.available?.release||null;
@@ -51,7 +67,7 @@ export class UpdateService {
     let handle;
     try {
       await mkdir(folder,{recursive:true});
-      const response=await this.request(release.url,{timeout:15*60*1000});
+      const response=await this.request(release.url,{timeout:15*60*1000,label:'更新包'});
       handle=await open(partial,'w',0o600);const hash=createHash('sha256');let bytes=0;
       for await(const chunk of response.body) {
         bytes+=chunk.length;if(bytes>release.size)throw new Error('更新包大小不符');hash.update(chunk);await handle.writeFile(chunk);progress(bytes/release.size);

@@ -1,8 +1,18 @@
 import {finite as number,now,sleep,utc} from './bytes.ts';
+import {exportRows} from './recording-export.ts';
 import {uid} from './storage.ts';
 import {Capture} from './capture.ts';
 import {stats,positioning} from './metrics.ts';
-import {O} from './mbp-codec.ts';
+import {modeCommands,requireZero,type MotorTarget} from './foc-modes.ts';
+
+function targetFor(config,value:number,direction=2):MotorTarget {
+  if (config.controlMode==='mit') {
+    const tenths=Math.round(value*10);
+    return {mode:'mit',speedRpm:config.speedRpm,limitNm:config.limitNm,direction,positionDeg:((tenths%3600+3600)%3600)/10};
+  }
+  return config.controlMode==='current'?{mode:'current',targetA:value}:{mode:'speed',targetRpm:value};
+}
+
 export function recipe(data,subject) {
   const setup = subject.testSetup;
   if (!setup) throw new Error('请先选择裸机或带减速箱测试配置');
@@ -11,13 +21,17 @@ export function recipe(data,subject) {
   if (!['performance','position','thermal'].includes(category)) throw new Error('未知专项项目');
   const result = {...data,suite:category,name:String(data.name || {performance:'性能测试',position:'定位精度',thermal:'温升曲线'}[category]).slice(0,100),ratio:setup.ratio,axis:setup.axis,massKg:setup.massKg,volumeL:setup.volumeL,directShaftConfirmed:setup.axis === 'motor'};
   for (const [key,defaultValue,low,high] of [['durationS',60,.1],['windowS',1,.1,60],['settleS',1,0],['dwellS',2,.2],['coolingS',0,0],['thermalWindowS',600,1],['thermalSlopeCPerMin',.1,0],['ktMaxSpeedRpm',5,0],['ktMaxIdA',.5,0],['target',1,-1e9,1e9]] as const) result[key] = number(data[key] ?? defaultValue,key,low,high ?? Infinity);
-  result.controlMode = data.controlMode || 'IQ'; result.test = data.test || (category === 'performance' ? 'kt' : category);
-  if (!['IQ','VELOCITY'].includes(result.controlMode)) throw new Error('未知工况控制方式');
+  result.test = data.test || (category === 'performance' ? 'kt' : category);
+  result.controlMode = category==='position'?'mit':result.test==='kt'?'current':data.controlMode ?? 'current';
+  if (category!=='position' && !['current','speed'].includes(result.controlMode)) throw new Error('未知工况控制方式');
   for (const key of ['ratedSpeedRpm','ratedTorqueNm','ambientC']) result[key] = data[key] == null ? null : number(data[key],key);
   if (category === 'position') {
     const points = data.positionsDeg || [0,45,90,135,180,225,270,315];
     if (!Array.isArray(points) || points.length < 2 || points.length > 100 || points.some(value => typeof value !== 'number' || !Number.isFinite(value)) || new Set(points).size !== points.length) throw new Error('定位需 2–100 个不同的有效目标点');
-    result.positionsDeg = points.slice().sort((a,b) => a - b); result.cycles = number(data.cycles ?? 5,'重复次数',1,100); result.approachDeg = number(data.approachDeg ?? 2,'接近角度',.001); result.positionReference = data.positionReference || 'relative';
+    result.limitNm=number(data.limitNm,'MIT 限矩',.001);
+    result.speedRpm=number(data.speedRpm,'MIT 移速',.1);
+    if (points.some(v=>v<0 || v>=360 || Math.abs(v*10-Math.round(v*10))>1e-7)) throw new Error('MIT 定位点为 0～359.9°，步长 0.1°');
+    result.positionsDeg = points.slice().sort((a,b) => a - b); result.cycles = number(data.cycles ?? 5,'重复次数',1,100); result.approachDeg = number(data.approachDeg ?? 2,'接近角度',.1,179.9); result.positionReference = data.positionReference || 'relative';
     if (!Number.isInteger(result.cycles) || !['relative','absolute'].includes(result.positionReference)) throw new Error('重复次数或坐标方式无效');
   }
   if (category === 'performance') {
@@ -37,14 +51,15 @@ export class Specialized {
   active() { return Object.values(this.live).some(report => report?.running); }
   async initialize() {
     for (const origin of ['automatic','specialized']) {
-      this.historyCache[origin] = await this.env.store.entries(`reports:${origin}:`);
-      for (const report of this.historyCache[origin]) if (report.running) {
+      const reports = await this.env.store.latest(`reports:${origin}:`);
+      for (const report of reports) if (report.running) {
         Object.assign(report,{running:false,state:'interrupted',reason:'网页已关闭或重新加载，保留已有数据',finishedAt:utc()});
         await this.env.store.put(`reports:${origin}:${report.id}`,report);
       }
+      this.historyCache[origin]=reports.map(report=>this.public(report));
     }
   }
-  status(origin,history = true) { return {current:this.live[origin] ? this.public(this.live[origin]) : null,...(history ? {records:this.historyCache[origin].slice(0,200).map(report => this.public(report))} : {}),availability:{performance:true,position:true,thermal:true}}; }
+  status(origin,history = true) { return {current:this.live[origin] ? this.public(this.live[origin]) : null,...(history ? {records:this.historyCache[origin].slice()} : {}),availability:{performance:true,position:true,thermal:true}}; }
   public(report) {
     const value = {...report};
     for (const key of ['preview','thermalPreview']) if (value[key]) value[key] = value[key].filter((_,index) => index % Math.max(1,Math.ceil(value[key].length / 200)) === 0);
@@ -55,7 +70,8 @@ export class Specialized {
     await this.env.store.put(`reports:${report.origin}:${report.id}`,report);
     this.env.observe('test_report',report);
     const rows = this.historyCache[report.origin], index = rows.findIndex(item => item.id === report.id);
-    if (index < 0) rows.unshift(this.public(report)); else rows[index] = this.public(report);
+    if (index < 0) { rows.unshift(this.public(report)); if (rows.length>200) rows.pop(); }
+    else rows[index] = this.public(report);
   }
   async start(data,origin) {
     if (this.active()) throw new Error('已有专项任务，请先结束');
@@ -66,18 +82,17 @@ export class Specialized {
     if (!fresh(motor)) throw new Error('需要新鲜驱动板反馈');
     if (config.suite === 'performance' && !fresh(sensor)) throw new Error('性能测试需要新鲜转矩和转速');
     if (config.suite === 'thermal' && !motor.snapshot.ntc.valid) throw new Error('温升测试需要有效 NTC');
-    const mode = config.suite === 'position' ? 4 : config.test === 'kt' || config.controlMode === 'IQ' ? 1 : 3;
+    const mode=config.controlMode;
     const position = motor.snapshot.feedback.position_deg;
     if (active) {
       env.motor.healthy(motor.snapshot,true);
-      if (!(motor.snapshot.capabilities.modes & 1 << mode)) throw new Error('驱动板未声明所需控制模式');
-      const currents = config.test === 'kt' ? config.iqLevelsA : mode === 1 ? [config.target] : [];
-      if (!motor.snapshot.limitA || currents.some(value => Math.abs(value) > motor.snapshot.limitA)) throw new Error('目标电流超过设备现有限值');
-      const speedLimit = Number(motor.snapshot.limits[O.rotor_speed_abs_max]);
-      if (mode === 3 && (!Number.isFinite(speedLimit) || Math.abs(config.target * config.ratio * 1000) > speedLimit)) throw new Error('速度目标超出设备声明范围');
-      if (mode === 4 && (!Number.isFinite(position) || motor.snapshot.feedback.position_stale)) throw new Error('定位需要新鲜多圈位置反馈');
+      const {limits,zeroFlags}=motor.snapshot;
+      if (!limits) throw new Error('未知电机配置');
+      requireZero(mode,zeroFlags);
+      if (mode==='mit' && (!Number.isFinite(position) || motor.snapshot.feedback.position_stale)) throw new Error('MIT 定位需要新鲜输出轴位置');
+      for (const value of config.test==='kt'?config.iqLevelsA:[config.target]) modeCommands(targetFor(config,value),limits,false);
     }
-    const report = {id:uid(),origin,specializedSchema:2,category:config.suite,name:config.name,config,testSubject:subject,startedAt:utc(),running:true,state:active ? 'starting' : 'running',phase:active ? '准备' : '采集',reason:'',elapsedS:0,sourceAtStart:env.source(),deviceAtStart:motor.snapshot,originOutputDeg:Number.isFinite(position) ? position / config.ratio : 0,positionVisits:[],referenceData:{},stopConfirmed:null,valid:false};
+    const report = {id:uid(),origin,specializedSchema:2,category:config.suite,name:config.name,config,testSubject:subject,startedAt:utc(),running:true,state:active ? 'starting' : 'running',phase:active ? '准备' : '采集',reason:'',elapsedS:0,sourceAtStart:env.source(),deviceAtStart:motor.snapshot,originOutputDeg:Number.isFinite(position) ? position : 0,positionVisits:[],referenceData:{},stopConfirmed:null,valid:false};
     await this.save(report);
     if (intent !== this.generation[origin] || epoch !== this.env.epoch) {
       Object.assign(report,{running:false,state:'stopped',reason:'启动已被停止取消',finishedAt:utc()});
@@ -85,7 +100,6 @@ export class Specialized {
     }
     this.live[origin] = report;
     const generation = ++this.generation[origin];
-    if (active) env.motor.run = {phase:'automatic',running:true,scriptId:report.id,targetA:null,steps:0,elapsed:0,stopConfirmed:null,acquisitionManaged:true};
     this.tasks[origin] = this.execute(report,mode,generation).finally(() => {delete this.tasks[origin];});
     return {current:this.public(report)};
   }
@@ -108,7 +122,7 @@ export class Specialized {
       if (config.suite === 'performance' && !fresh(env.sensor.status())) throw new Error('转矩／转速测量失联');
       if (config.suite === 'thermal' && !motor.snapshot.ntc.valid) throw new Error('NTC 温度源无效');
       const {row} = capture.poll(phase,target);
-      if (collect && row && row.stamp >= seen.started && row.stamp !== seen.stamp) { positionStats.push(row.position); seen.stamp = row.stamp; }
+      if (collect && row && row.stamp >= seen.started && row.stamp !== seen.stamp) { if (Number.isFinite(row.position)) positionStats.push(row.position+360*Math.round((target-row.position)/360)); seen.stamp = row.stamp; }
       await publish(false); return motor;
     };
     const hold = async (seconds,cooling = false,collect = false) => {
@@ -120,12 +134,12 @@ export class Specialized {
       }
       return stats(positions);
     };
-    const setTarget = async value => {
-      check(); target = value;
-      const oid = mode === 4 ? O.position_target : mode === 1 ? O.iq_target : O.velocity_target;
-      const raw = mode === 4 ? BigInt(Math.round(value * config.ratio / 360 * 1000000)) : Math.round(value * (mode === 3 ? config.ratio : 1) * 1000);
-      const response = await env.device.setTarget(oid,raw); capture.write('command',utc(),{object:oid,value:raw,response});
-      if (mode === 1) env.motor.run.targetA = value;
+    const setTarget = async (value:number,direction=2) => {
+      check();
+      target = value;
+      const command=targetFor(config,value,direction);
+      await env.motor.update(command);
+      capture.write('command',utc(),command);
     };
     try {
       if (!env.recordings.live?.running) { const record = await env.recordings.start({name:config.name},report.testSubject); recording = record.id; }
@@ -133,19 +147,19 @@ export class Specialized {
       report.recordingId = recording || env.recordings.live.id;
       if (active) {
         check();
-        const initial = mode === 1 ? 0 : mode === 4 ? report.originOutputDeg : config.target;
-        const objects = {[O.run_mode]:mode,[O.direction]:1,[O.iq_target]:0,[O.phase_run_limit]:0};
-        if (mode === 4) objects[O.position_target] = BigInt(Math.round(initial * config.ratio / 360 * 1000000));
-        if (mode === 3) objects[O.velocity_target] = Math.round(initial * config.ratio * 1000);
-        const prepared = await env.device.prepare(objects); check(); started = true; await env.device.start(prepared);
-        capture.write('start_ack',utc(),{preparedId:prepared,mode}); report.state = 'running';
+        const initial=targetFor(config,mode==='current'?0:mode==='mit'?report.originOutputDeg:config.target);
+        await env.motor.start({...initial,scriptId:report.id,independent:false});
+        started=true;
+        check();
+        capture.write('start_ack',utc(),initial);
+        report.state='running';
         if (config.suite === 'position') {
           const offset = config.positionReference === 'relative' ? report.originOutputDeg : 0;
           for (let cycle = 0; cycle < config.cycles; cycle++) for (const direction of ['forward','reverse']) {
             const points = direction === 'forward' ? config.positionsDeg : config.positionsDeg.slice().reverse();
             phase = '接近目标'; await setTarget(offset + points[0] + (direction === 'forward' ? -config.approachDeg : config.approachDeg)); await hold(config.settleS);
             for (const nominal of points) {
-              phase = '定位稳定'; await setTarget(offset + nominal); await hold(config.settleS);
+              phase = '定位稳定'; await setTarget(offset + nominal,direction==='forward'?1:-1); await hold(config.settleS);
               phase = '定位采样'; const values = await hold(config.dwellS,false,true);
               if (values.count < 2) throw new Error('定位窗口缺少独立的新鲜反馈');
               const visit = {visitId:report.positionVisits.length + 1,cycle:cycle + 1,direction,nominalDeg:nominal,targetDeg:target,meanDeg:values.mean,stdDeg:values.std,count:values.count};
@@ -182,7 +196,7 @@ export class Specialized {
         try { await env.recordings.stop(recording); } catch (error) { report.state = 'interrupted'; report.reason += '；全参数记录异常：' + error.message; }
       }
       Object.assign(report,{running:false,finishedAt:utc(),valid:report.state === 'completed'});
-      if (active) Object.assign(env.motor.run,{running:false,phase:'stopped',reason:report.reason});
+      if (active && env.motor.run.scriptId===report.id) Object.assign(env.motor.run,{running:false,phase:'stopped',reason:report.reason});
       phase = '结束'; await publish(true);
     }
   }
@@ -197,12 +211,9 @@ export class Specialized {
     const report = await this.env.store.get(`reports:${origin}:${id}`);
     if (!report) throw new Error('专项记录不存在');
     if (name === 'report.json') return {body:JSON.stringify(report,null,2),type:'application/json'};
-    const chunks = await this.env.store.entries(`chunks:${origin}:${id}:`), rows = chunks.flatMap(chunk => chunk.rows);
-    if (name === 'timeline.jsonl') return {body:rows.map(row => JSON.stringify(row)).join('\n') + '\n',type:'application/x-ndjson'};
-    if (name === 'data.csv') {
-      const fields = [...new Set<string>(rows.flatMap(row => Object.keys(row)))], cell = value => value == null ? '' : '"' + String(value).replaceAll('"','""') + '"';
-      return {body:'\ufeff' + fields.join(',') + '\r\n' + rows.map(row => fields.map(field => cell(row[field])).join(',')).join('\r\n'),type:'text/csv'};
-    }
+    const prefix='chunks:'+origin+':'+id+':';
+    if (name==='timeline.jsonl') return exportRows(this.env.store,prefix,'jsonl');
+    if (name==='data.csv') return exportRows(this.env.store,prefix,'csv');
     throw new Error('专项文件不存在');
   }
 }

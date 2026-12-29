@@ -22,7 +22,8 @@ if(portableRoot&&!process.env.INNTORQUE_TEST_PROFILE)app.setPath('userData',reso
 const dataDirectory = resolve(portableRoot || process.env.INNTORQUE_TEST_PROFILE || (app.isPackaged ? dirname(app.getPath('exe')) : root), '测功数据');
 const parameterCsv = new ParameterCsv();
 const parameterDirectoryFile = resolve(app.getPath('userData'),'parameter-directory.json');
-const updater = portableRoot ? new UpdateService({root:portableRoot,version:app.getVersion(),fetcher:(url,options)=>net.fetch(url,{...options,bypassCustomProtocolHandlers:true})}) : null;
+// Electron net.fetch leaves Response.url empty, including after redirects.
+const updater = portableRoot ? new UpdateService({root:portableRoot,version:app.getVersion()}) : null;
 let deviceActive=false,updateRestart=null,checkingUpdate=false,lastNotifiedVersion='';
 let packing=Promise.resolve();
 const archiveError=(folder,error)=>notifyIssue('记录归档失败，原数据已保留',folder+'\n'+error.message);
@@ -239,7 +240,17 @@ async function checkUpdate(manual) {
     const staged=await updater.staged();
     const release=staged || await updater.check();
     if(win.isDestroyed()||closing)return;
-    if(!release){if(menu)menu.label='检查更新';if(manual)await dialog.showMessageBox(win,{message:'当前已是最新发布版本'});return;}
+    if(!release){
+      if(menu)menu.label='检查更新';
+      if(manual){
+        const missing=updater.missingManifest;
+        await dialog.showMessageBox(win,missing ? {
+          message:'当前发布未提供本平台的签名更新',
+          detail:`本机版本 ${app.getVersion()}。GitHub 发布 ${missing.tag} 未提供 ${missing.name}。`,
+        } : {message:'当前已是最新发布版本'});
+      }
+      return;
+    }
     if(menu)menu.label=`发现新版 ${release.version} · 检查更新`;
     if(!manual&&(deviceActive||lastNotifiedVersion===release.version))return;
     lastNotifiedVersion=release.version;

@@ -7,7 +7,7 @@ class MemoryStore {
   data = new Map();
   async get(key) {return structuredClone(this.data.get(key));}
   async put(key,value) {this.data.set(key,structuredClone(value));}
-  async entries() {return [];}
+  async latest() {return [];}
 }
 const noIo = {call:async () => []};
 
@@ -72,7 +72,7 @@ test('one state publication evaluates motor feedback once and retains every exis
   let event;
   const env = new Bench(noIo,new MemoryStore(),(kind,data) => {event = {kind,data};});
   await env.subjects.initialize();let calls = 0;
-  env.motor.status = () => {calls++;return {connected:true,snapshot:{feedback:{iq_a:12},capabilities:{maximumOutput:true}},run:{running:false}};};
+  env.motor.status = () => {calls++;return {connected:true,snapshot:{feedback:{iq_a:12},limits:{currentA:6.7}},run:{running:false}};};
   env.publish();
   assert.equal(event.kind,'state');assert.equal(calls,1);
   const state = event.data,routes = state.routes;
@@ -80,7 +80,7 @@ test('one state publication evaluates motor feedback once and retains every exis
   assert.deepEqual(routes['/api/health'].channels,state.devices);
   assert.deepEqual(routes['/api/coupled-current/status'].motor,state.devices['current-motor']);
   assert.deepEqual(routes['/api/motor-current/status'].safety,state.control);
-  assert.equal(routes['/api/coupled-current/status'].capabilities.maximumOutput,true);
+  assert.equal(routes['/api/coupled-current/status'].motor.snapshot.limits.currentA,6.7);
   assert.equal((await env.request('/api/motor-current/status','GET',{})).snapshot.feedback.iq_a,12);
   assert.equal(calls,2);
 });

@@ -1,7 +1,8 @@
 import React, {useEffect, useRef} from 'react';
 
-export default function DesktopDevices({open, onClose, children}: {
-  open: boolean; onClose: () => void; children: React.ReactNode;
+export default function DesktopDevices({open, target, onClose, overview, range, children}: {
+  open: boolean; target: string; onClose: () => void;
+  overview: React.ReactNode; range: React.ReactNode; children: React.ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const interfaces = useRef<HTMLDivElement>(null);
@@ -9,14 +10,27 @@ export default function DesktopDevices({open, onClose, children}: {
   if (open) visibleContent.current = children;
   useEffect(() => {
     const bar = document.getElementById('inntorque-browser-access');
-    if (!bar) return;
+    if (!bar || !interfaces.current) return;
     interfaces.current.append(bar);
     return () => { document.body.prepend(bar); };
   }, []);
   useEffect(() => {
-    if (open) dialog.current.showModal();
-    else dialog.current.close();
-  }, [open]);
+    const element=dialog.current;
+    if (!element) return;
+    if (!open) { element.close(); return; }
+    element.showModal();
+    const section = target && document.getElementById('device-'+target);
+    if (!section) {
+      element.querySelector('.desktop-device-body')?.scrollTo({top:0});
+      return;
+    }
+    const details=section.querySelector('details.hw-sensor-details');
+    if (details instanceof HTMLDetailsElement) details.open=true;
+    section.querySelector<HTMLButtonElement>('.hw-collapse-toggle[aria-expanded=false]')?.click();
+    section.focus({preventScroll:true});
+    const frame = requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
+    return ()=>cancelAnimationFrame(frame);
+  }, [open,target]);
   return <dialog ref={dialog} className="desktop-devices" aria-labelledby="desktop-devices-title"
     onCancel={onClose} onClick={event => {if (event.target === event.currentTarget) onClose();}}>
     <header className="desktop-device-heading">
@@ -24,7 +38,11 @@ export default function DesktopDevices({open, onClose, children}: {
       <button className="button" onClick={onClose} aria-label="关闭设备设置">完成</button>
     </header>
     <div className="desktop-device-body">
-      <div className="desktop-interfaces" ref={interfaces} />
+      {overview}
+      <div className="device-options">
+        <div className="desktop-interfaces" ref={interfaces} />
+        {range}
+      </div>
       {visibleContent.current}
     </div>
   </dialog>;

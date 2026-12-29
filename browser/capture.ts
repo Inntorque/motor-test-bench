@@ -44,10 +44,10 @@ export class Capture {
       if (!channel.connected || !finite(stamp) || utc() - stamp > 1.5 || key === 'sensor' && packet || this.stamps[key] === stamp) continue;
       this.stamps[key] = stamp;
       if (key === 'motor') {
-        const f = snapshot.feedback, ntc = snapshot.ntc, ratio = this.config.ratio;
+        const f = snapshot.feedback, ntc = snapshot.ntc, ratio = snapshot.outputAxis?1:this.config.ratio;
         this.lastMotor = {stamp,iq:f.iq_a,id:f.id_a,position:finite(f.position_deg) ? f.position_deg / ratio : null,speed:finite(f.speed_rpm) ? f.speed_rpm / ratio : null};
         this.bucket.push({kind:'motor',...this.lastMotor});
-        this.write('motor',stamp,channel,{iq_A:f.iq_a,id_A:f.id_a,speed_rpm:this.lastMotor.speed,position_deg:this.lastMotor.position,rotor_position_deg:f.position_deg,rotor_speed_rpm:f.speed_rpm});
+        this.write('motor',stamp,channel,{iq_A:f.iq_a,id_A:f.id_a,speed_rpm:this.lastMotor.speed,position_deg:this.lastMotor.position,rotor_position_deg:snapshot.outputAxis?null:f.position_deg,rotor_speed_rpm:snapshot.outputAxis?null:f.speed_rpm});
         const tempStamp = ntc.sourceDeviceTimeUs || f.deviceTimeUs || stamp;
         if (ntc.valid && finite(ntc.temp_c) && ntc.age_s <= 1.5 && this.lastTemp !== tempStamp) {
           this.lastTemp = tempStamp;

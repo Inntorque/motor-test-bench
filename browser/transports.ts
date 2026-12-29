@@ -1,23 +1,27 @@
-import {bytes, concat, crc16, hex, now, SerialQueue, sleep, view} from './bytes.ts';
+import {concat, crc16, crc16Value, hex, now, SerialQueue, sleep, view} from './bytes.ts';
+import type {DeviceIo} from './messages.ts';
+
+type CanReceiver=(id:number,data:Uint8Array)=>void;
+type SerialConfig={transport?:string;device:string;baud?:number;stopbits?:number;address?:number;parity?:'N'|'E'|'O'};
 const arbitrationCodes = new Map([1000000,800000,500000,400000,250000,200000,125000,100000,50000,40000,25000,20000,15000,10000,5000].map((rate, index) => [rate, index]));
 const dataCodes = new Map([5000000,4000000,2000000,1000000,800000,500000,400000,250000,200000,125000,100000].map((rate, index) => [rate, index]));
 const slcanRates = new Map([10000,20000,50000,100000,125000,250000,500000,750000,1000000,83300].map((rate,index) => [rate,index]));
-export function canInterface(port) {
+export function canInterface(port:{kind:string;vid?:number;pid?:number}) {
   return port.kind === 'usb' ? 'gs_usb' : port.vid === 0x16d0 && port.pid === 0x117e ? 'slcan' : port.vid === 0x3562 ? 'zqwl' : null;
 }
-export function slcanFrame(id,data) {
+export function slcanFrame(id:number,data:Uint8Array) {
   if (!Number.isInteger(id) || id < 0 || id > 0x7ff || data.length > 8) throw new Error('Classic CAN standard frame required');
   return new TextEncoder().encode(`t${id.toString(16).padStart(3,'0')}${data.length}${hex(data)}\r`);
 }
 export class SlcanDecoder {
-  declare receive;
+  private readonly receive:CanReceiver;
 
   buffer = ''; version = ''; rejected = 0; dropped = 0;
-  constructor(receive) {this.receive = receive;}
-  push(chunk) {
+  constructor(receive:CanReceiver) {this.receive = receive;}
+  push(chunk:Uint8Array) {
     const text = new TextDecoder().decode(chunk);this.rejected += text.split('\x07').length - 1;
     this.buffer += text.replaceAll('\x07','');
-    const lines = this.buffer.split(/[\r\n]/);this.buffer = lines.pop();
+    const lines = this.buffer.split(/[\r\n]/);this.buffer = lines.pop()!;
     if (this.buffer.length > 512) {this.buffer = '';this.dropped++;}
     for (const line of lines) {
       if (/canable2/i.test(line) || /^V[\da-f]{4}$/i.test(line)) {this.version = line;continue;}
@@ -30,21 +34,21 @@ export class SlcanDecoder {
     }
   }
 }
-export function zqwlConfig(func, data) {
+export function zqwlConfig(func:number, data:number[]) {
   const body = new Uint8Array(16); body.set(data.slice(0,16));
   return concat(Uint8Array.of(0x49,0x3b,func,0x57), body, Uint8Array.of(0x45,0x2e));
 }
-export function zqwlFrame(id, data, singleShot = true) {
+export function zqwlFrame(id:number, data:Uint8Array, singleShot = true) {
   if (!Number.isInteger(id) || id < 0 || id > 0x7ff || data.length > 8) throw new Error('Classic CAN standard frame required');
   return concat(Uint8Array.of(0x5a,data.length,singleShot ? 0x40 : 0,0,0,id >> 8,id & 255), data, Uint8Array.of(0xa5));
 }
 export class ZqwlDecoder {
   declare heartbeat: Uint8Array<ArrayBuffer> | undefined;
-  declare receive;
+  private readonly receive:CanReceiver;
 
   buffer = new Uint8Array(); heartbeats = 0; dropped = 0;
-  constructor(receive) { this.receive = receive; }
-  push(chunk) {
+  constructor(receive:CanReceiver) { this.receive = receive; }
+  push(chunk:Uint8Array) {
     this.buffer = concat(this.buffer, chunk);
     while (this.buffer.length) {
       const b = this.buffer;
@@ -70,30 +74,30 @@ export class ZqwlDecoder {
 export class CanTransport {
   declare closed: boolean;
   declare decoder: SlcanDecoder | ZqwlDecoder | undefined;
-  declare device;
-  declare interface;
-  declare io;
+  device='';
+  interface='';
+  private readonly io:DeviceIo;
   declare owned: boolean;
-  declare receive;
-  declare remove;
+  private readonly receive:CanReceiver;
+  private remove?:()=>void;
 
   queue = new SerialQueue();
-  constructor(io, receive) { this.io = io; this.receive = receive; this.closed = true;this.owned = false; }
-  async open(config) {
+  constructor(io:DeviceIo, receive:CanReceiver) { this.io = io; this.receive = receive; this.closed = true;this.owned = false; }
+  async open(config:{device:string;interface:string;baud?:number;bitrate?:number}) {
     this.device = config.device; this.interface = config.interface || 'zqwl';
-    const bitrate = Number(config.bitrate || config.baud || 500000);
+    const bitrate = Number(config.bitrate || config.baud || 1000000);
     if (!(this.interface === 'slcan' ? slcanRates : arbitrationCodes).has(bitrate)) throw new Error('Unsupported CAN bitrate');
     if (this.interface === 'gs_usb') {
       await this.io.call('usb-open', {device:this.device, bitrate});
       this.owned = true;
-      this.remove = this.io.subscribe(this.device, frame => this.receive(frame.id, bytes(frame.data)));
+      this.remove = this.io.subscribe(this.device, frame => {if ('id' in frame) this.receive(frame.id,frame.data);});
     } else if (this.interface === 'slcan') {
       this.decoder = new SlcanDecoder(this.receive);
-      this.remove = this.io.subscribe(this.device,data => this.decoder.push(bytes(data)));
+      this.remove = this.io.subscribe(this.device,data => {if (data instanceof Uint8Array) this.decoder?.push(data);});
       try {
         await this.io.call('serial-open',{device:this.device,baudRate:115200,dataBits:8,stopBits:1,parity:'none'});
         this.owned = true;
-        const command = value => this.io.call('serial-write',{device:this.device,data:new TextEncoder().encode(value + '\r')});
+        const command = (value:string) => this.io.call('serial-write',{device:this.device,data:new TextEncoder().encode(value + '\r')});
         await command('V');const deadline = now() + 1;
         while (!this.decoder.version && now() < deadline) await sleep(10);
         if (!this.decoder.version) throw new Error('CANable2/SLCAN 版本查询没有应答，请核对串口');
@@ -102,11 +106,11 @@ export class CanTransport {
       } catch (error) {await this.close();throw error;}
     } else {
       this.decoder = new ZqwlDecoder(this.receive);
-      this.remove = this.io.subscribe(this.device, data => this.decoder.push(bytes(data)));
+      this.remove = this.io.subscribe(this.device, data => {if (data instanceof Uint8Array) this.decoder?.push(data);});
       try {
         await this.io.call('serial-open', {device:this.device, baudRate:3000000, dataBits:8, stopBits:1, parity:'none'});
         this.owned = true;
-        const code = (arbitrationCodes.get(bitrate) << 4) | (dataCodes.get(bitrate) || 0);
+        const code = (arbitrationCodes.get(bitrate)! << 4) | (dataCodes.get(bitrate) || 0);
         await this.io.call('serial-write', {device:this.device, data:zqwlConfig(0x42,[0,0,code])});
         await this.io.call('serial-write', {device:this.device, data:zqwlConfig(0x44,[1,0,1,0])});
         const deadline = now() + 2;
@@ -117,7 +121,7 @@ export class CanTransport {
     }
     this.closed = false;
   }
-  send(id, data, singleShot = true) {
+  send(id:number, data:Uint8Array, singleShot = true) {
     if (this.closed) return Promise.reject(new Error('CAN 未连接'));
     return this.queue.run(async () => {
       if (this.interface === 'gs_usb') return this.io.call('usb-send',{device:this.device,id,data});
@@ -133,18 +137,18 @@ export class CanTransport {
   }
 }
 export class ModbusRtu {
-  declare config;
-  declare device;
-  declare io;
+  declare config:SerialConfig;
+  device='';
+  private readonly io:DeviceIo;
   declare opened: boolean | undefined;
-  declare remove;
+  private remove?:()=>void;
 
   queue = new SerialQueue(); buffer = new Uint8Array(); lastFrame = 0;
-  constructor(io) { this.io = io; }
-  async open(config) {
+  constructor(io:DeviceIo) { this.io = io; }
+  async open(config:SerialConfig) {
     if (config.transport === 'tcp') throw new Error('浏览器不能直接连接原始 TCP；请使用 USB-RS485 串口');
     this.config = {...config}; this.device = config.device;
-    this.remove = this.io.subscribe(this.device, data => { this.buffer = concat(this.buffer,bytes(data)); });
+    this.remove = this.io.subscribe(this.device, data => { if (data instanceof Uint8Array) this.buffer = concat(this.buffer,data); });
     try {
       await this.io.call('serial-open',{device:this.device,baudRate:Number(config.baud || 9600),dataBits:8,stopBits:Number(config.stopbits || 1),parity:({N:'none',E:'even',O:'odd'})[config.parity || 'N']});
       this.opened = true;
@@ -182,7 +186,7 @@ export class ModbusRtu {
       const frame = concat(body,crc16(body)), writing = [5,6,16].includes(func);
       const readBytes = func <= 2 ? Math.ceil(count / 8) : count * 2;
       let reply = await this.readReply(frame,writing);
-      const validCrc = (data: Uint8Array) => hex(crc16(data.slice(0,-2))) === hex(data.slice(-2));
+      const validCrc = (data: Uint8Array) => crc16Value(data.subarray(0,-2))===view(data).getUint16(data.length-2,true);
       if (!writing && reply.length === readBytes + 5 && reply[0] === address && reply[1] === func &&
           reply[2] === readBytes && !validCrc(reply)) {
         reply = await this.readReply(frame,false);
@@ -193,7 +197,7 @@ export class ModbusRtu {
       if (reply[1] & 0x80) throw new Error(`Modbus 异常码 ${reply[2]}`);
       if (reply[1] !== func) throw new Error('Modbus 功能码不匹配');
       if (writing) {
-        if (hex(reply.slice(0,6)) !== hex(body.slice(0,6))) throw new Error('Modbus 写入读回不匹配');
+        if (reply.length!==8 || body.subarray(0,6).some((byte,index)=>reply[index]!==byte)) throw new Error('Modbus 写入读回不匹配');
         return [];
       }
       if (func === 1 || func === 2) {

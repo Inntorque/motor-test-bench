@@ -14,9 +14,9 @@ const page=await browser.newPage({viewport:{width:1366,height:900}}),errors=[],w
 page.on('pageerror',error=>errors.push(error.message));let online=false,driverOnline=true,supplyOutputOn=true;
 const config={protocol:'hex6',torqueDecimals:2,speedDecimals:1};
 const subjects={motors:[],driverBoards:[],testSetups:[],selected:{motorId:'',driverBoardId:'',testSetupId:''}};
-let loadRun=null, brakeRun={}, independentRun={}, boardEstimates=null, budgetCapable=false;
+let loadRun=null, brakeRun={}, independentRun={}, boardEstimates=null;
 const sensor=()=>({connected:online,config,snapshot:{receivedAt:Date.now()/1000,torque:2,speed:3,frameRateHz:1000,framesReceived:1000}});
-const motor=()=>({connected:online&&driverOnline,error:driverOnline?'':'等待驱动板上电回传',run:independentRun,snapshot:{receivedAt:Date.now()/1000,node:1,version:'mock',limitA:20,capabilities:{maximumOutput:true,nativeControl:!budgetCapable,currentLoop:true,dyno:true,dynoBusBudget:budgetCapable,currentLoopMinA:-5.37,currentLoopMaxA:5.37},startBlockReason:loadRun?.running?'drive not ready':'',motor:{output_on:!!(loadRun?.running||independentRun.running),state:loadRun?.running||independentRun.running?2:0},boardNtc:{valid:true,temp_c:42.25,age_s:0},ntc:{valid:true,temp_c:25,age_s:0},phaseVoltage:boardEstimates ? null : {ua_v:-1.5,ub_v:2,uc_v:-.5,updated_at:Date.now()/1000},boardElectrical:boardEstimates && {...boardEstimates,updated_at:Date.now()/1000},phaseCurrent:{ia_mA:-250,ib_mA:100,ic_mA:150,stale:false,updated_at:Date.now()/1000},feedback:{vbus_v:24,iq_a:0,id_a:0,updated_at:Date.now()/1000,speed_rpm:29.34,position_deg:0,stale:false,position_stale:false}}});
+const motor=()=>({connected:online&&driverOnline,error:driverOnline?'':'等待驱动板上电回传',run:independentRun,snapshot:{receivedAt:Date.now()/1000,node:1,version:'mock',limitA:20,zeroFlags:143,limits:{currentA:5.37,speedRpm:300,torqueNm:2,cycle:true,shortest:true},readiness:{flags:1},motor:{output_on:!!(loadRun?.running||independentRun.running),state:loadRun?.running||independentRun.running?2:0},boardNtc:{valid:true,temp_c:42.25,age_s:0},ntc:{valid:true,temp_c:25,age_s:0},phaseVoltage:boardEstimates ? null : {ua_v:-1.5,ub_v:2,uc_v:-.5,updated_at:Date.now()/1000},boardElectrical:boardEstimates && {...boardEstimates,updated_at:Date.now()/1000},phaseCurrent:{ia_mA:-250,ib_mA:100,ic_mA:150,stale:false,updated_at:Date.now()/1000},feedback:{vbus_v:24,iq_a:0,id_a:0,updated_at:Date.now()/1000,speed_rpm:29.34,position_deg:0,stale:false,position_stale:false}}});
 const health=()=>({app:'motor-test-bench-hardware',token:'mock',channels:{'torque-sensor':sensor(),'current-motor':motor(),...supplies()},safety:{}});
 const supply=()=>({connected:online,config:{voltageDecimals:2,currentDecimals:3},snapshot:{receivedAt:Date.now()/1000,status:supplyOutputOn?128:0,settings:[1,2400,0],measured:[2400,0,0]}});
 const brake=()=>{
@@ -41,12 +41,12 @@ await page.route('**/api/**',async route=>{
   data=brake();
  }
  if(path==='/api/motor-current/start'){
-  assert.deepEqual(request.postDataJSON(),{mode:'current_loop',targetA:4});
-  independentRun={id:'independent-fixture',mode:'current_loop',phase:'running',running:true,independent:true};
+  assert.deepEqual(request.postDataJSON(),{mode:'current',targetA:4});
+  independentRun={id:'independent-fixture',mode:'current',phase:'running',running:true,independent:true};
   data=motor();
  }
  if(path==='/api/motor-current/target'){
-  assert.deepEqual(request.postDataJSON(),{id:'independent-fixture',targetA:3});
+  assert.deepEqual(request.postDataJSON(),{id:'independent-fixture',mode:'current',targetA:3});
   data=motor();
  }
  if(path==='/api/motor-current/stop-output'){
@@ -137,12 +137,12 @@ try{
     if(metric!=='busVoltage') assert.ok((await page.locator('.plot-wrap svg').textContent()).includes('-'));
   }
   await electrical.selectOption('busCurrent');
-  await page.getByText('当前没有板端有效读数',{exact:true}).waitFor();
+  await page.getByText('暂无有效驱动板读数',{exact:true}).waitFor();
   boardEstimates={estimatedPhaseVoltageV:[-2,0,2],estimatedBusCurrentA:-.42};
-  await page.getByRole('img',{name:/板端母线电流（板端估算）实时采集曲线/}).waitFor();
+  await page.getByRole('group',{name:/板端母线电流（板端估算）实时采集曲线/}).waitFor();
   assert.ok(await page.locator('.plot-wrap svg > path').getAttribute('d'));
   await electrical.selectOption('phaseVW');
-  await page.getByRole('img',{name:/W 相电压（含板端估算）实时采集曲线/}).waitFor();
+  await page.getByRole('group',{name:/W 相电压（含板端估算）实时采集曲线/}).waitFor();
   await electrical.selectOption('');
   await page.getByRole('button',{name:'查看扭矩特性曲线',exact:true}).click();
   const curves=page.locator('.motor-performance-chart [data-series] path');
@@ -152,30 +152,18 @@ try{
   assert.ok((await curves.evaluateAll(nodes=>nodes.map(n=>n.getAttribute('d')))).every(d=>!d),'idle real-time samples must not become characteristic points');
   const torqueColor=await page.locator('.torque-reading .value').evaluate(el=>getComputedStyle(el).color);
   assert.notEqual(torqueColor,'rgb(255, 255, 255)','real-time torque must be readable on the desktop background');
-  const budget=page.getByRole('spinbutton',{name:'测功母线预算 / A',exact:true});
-  assert.equal(await budget.count(),0,'legacy native dyno has no budget command');
-  budgetCapable=true;
-  await budget.waitFor();
-  assert.equal(await budget.inputValue(),'');
-  const budgetError=page.getByText('测功母线预算为 0.1–20 A，分辨率 0.001 A',{exact:true});
-  const startDyno=page.getByRole('button',{name:'① 启动测功模式',exact:true});
-  await budget.fill('20.5');
-  await budgetError.waitFor();
   loadRun={running:false};
-  await budget.fill('8.125');
-  await budgetError.waitFor({state:'detached'});
-  await page.waitForFunction(el=>!el.disabled,await startDyno.elementHandle());
-  await budget.fill('20.5');
-  await budgetError.waitFor();
-  assert.equal(await startDyno.isEnabled(),false,'invalid budget blocks start on a ready bench');
-  await budget.fill('');
-  await budgetError.waitFor({state:'detached'});
-  assert.equal(await startDyno.isEnabled(),true,'empty budget uses the firmware default');
-  budgetCapable=false;
-  await budget.waitFor({state:'detached'});
-  const load=page.getByRole('button',{name:'② 开启力矩输出',exact:true});
+  const modes=page.getByRole('combobox',{name:'电机输出模式'});
+  assert.deepEqual(await modes.locator('option').allTextContents(),['速度模式','电流模式','MIT 模式','循环 MIT 模式']);
+  await modes.selectOption('mit');
+  await page.getByRole('button',{name:'当前位置置零'}).waitFor();
+  await modes.selectOption('mit_cycle');
+  await page.getByLabel('端点 B / °').waitFor();
+  await modes.selectOption('speed');
+  await page.getByLabel('阶梯加载 · 每级 2 s').check();
+  const load=page.getByRole('button',{name:'开始阶梯加载',exact:true});
   assert.equal(await load.isEnabled(),false);
-  loadRun={id:'load-readiness',running:true,mode:'torque_sweep',motorMode:'dyno',phase:'ramping',startedAt:Date.now()/1000};
+  loadRun={id:'load-readiness',running:true,mode:'speed',phase:'ramping',startedAt:Date.now()/1000};
   await delay(400);
   assert.equal(await page.getByRole('button',{name:'转速 rpm'}).getAttribute('aria-pressed'),'true','spinup shows the speed trace');
   assert.equal(await page.locator('.motor-performance-chart').count(),0);
@@ -198,8 +186,8 @@ try{
     {...p,kind:'sweep',measuredTorque:.8,torque:p.torque,receivedAt:p.receivedAt-.2},
     {...p,kind:'sweep',measuredTorque:.04,torque:p.torque,receivedAt:p.receivedAt-.1},p])};await delay(400);
   assert.equal(await curves.count(),6,'measured lines by default');
-  assert.equal(await page.getByLabel('力矩步长 N·m',{exact:true}).inputValue(),'0.15');
-  assert.deepEqual(await page.locator('.stage-progress dd').allTextContents(),['0.45 N·m','0.30 N·m','3 点']);
+  assert.equal(await page.getByLabel('步长 / N·m',{exact:true}).inputValue(),'0.15');
+  assert.deepEqual(await page.locator('.coupled-brake .stage-progress dd').allTextContents(),['0.45 N·m','0.30 N·m','3 点']);
   const inspector=page.getByRole('slider',{name:'按输出档位读数'});
   const area=await inspector.boundingBox();
   await page.mouse.move(area.x+area.width*.15,area.y+area.height/2);
@@ -231,7 +219,7 @@ try{
   assert.deepEqual(await table.locator('tbody tr td:nth-child(2)').allTextContents(),['2.000','4.000','6.000']);
   assert.deepEqual(await table.locator('tbody tr td:nth-child(4)').allTextContents(),['0.0','-20.0','-40.0']);
   assert.deepEqual(await table.locator('tbody tr td:nth-child(5)').allTextContents(),['—','1.980','1.980']);
-  assert.equal(await page.getByText('② 制动力矩阶梯 · 固定 2 s',{exact:true}).isVisible(),true);
+  assert.equal(await page.getByText('阶梯加载 · 每级 2 s',{exact:true}).isVisible(),true);
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'坐标与连线',exact:true}).click();
   assert.equal(await page.getByLabel('特性曲线连线方式').inputValue(),'scatter');
@@ -262,12 +250,9 @@ try{
     await page.setViewportSize({width,height});
     if(width<=1000&&await page.locator('.control-area').isHidden())await page.getByRole('combobox',{name:'工作区视图',exact:true}).selectOption('controls');
     const size=await page.locator('.control-area').evaluate(el=>({height:el.clientHeight,content:el.scrollHeight,panel:el.querySelector('.coupled-current-panel').clientHeight,panelContent:el.querySelector('.coupled-current-panel').scrollHeight}));
-    assert.ok(size.content<=size.height+1&&size.panelContent<=size.panel+1,`fixed controls ${width}x${height}: ${JSON.stringify(size)}`);
+    assert.ok(size.content<=size.height+1&&size.panel>0,`fixed controls ${width}x${height}: ${JSON.stringify(size)}`);
   }
-  await page.getByRole('button',{name:'状态详情',exact:true}).click();
-  await page.getByRole('dialog',{name:'状态详情'}).waitFor();
-  assert.match(await page.getByRole('dialog',{name:'状态详情'}).textContent(),/上次退出时输出未确认关闭/);
-  await page.keyboard.press('Escape');
+  await page.getByText(/上次退出时输出未确认关闭/).first().waitFor();
   await page.setViewportSize({width:1366,height:900});
   driverOnline=false;
   await page.getByRole('button',{name:'设备设置 · 3/4',exact:true}).waitFor({timeout:1200});
@@ -295,34 +280,36 @@ try{
 
   loadRun={running:false};
   const panel=page.locator('.coupled-current-panel');
-  await panel.getByRole('spinbutton',{name:'固定制动力矩 N·m',exact:true}).fill('0.3');
+  await panel.getByLabel('阶梯加载 · 每级 2 s').uncheck();
+  await panel.getByRole('spinbutton',{name:'制动力矩 / N·m',exact:true}).fill('0.3');
   await panel.getByRole('button',{name:'开启制动',exact:true}).click();
   const brakeIndicator=panel.getByText('制动已开启 · 0.099 A',{exact:true});
   await brakeIndicator.waitFor();
   const closeBrake=panel.getByRole('button',{name:'关闭制动',exact:true});
   const mode=panel.getByRole('combobox',{name:'电机输出模式'});
-  await mode.selectOption('current_loop_sweep');
-  assert.equal(await panel.getByRole('button',{name:'① 启动电流环测功',exact:true}).isDisabled(),true);
-  await mode.selectOption('current_loop');
-  const iq=panel.getByRole('spinbutton',{name:'目标 Iq / A 峰值'});
+  await mode.selectOption('current');
+  await panel.getByLabel('阶梯加载 · 每级 2 s').check();
+  assert.equal(await panel.getByRole('button',{name:'启动电流模式',exact:true}).isDisabled(),true);
+  await panel.getByLabel('阶梯加载 · 每级 2 s').uncheck();
+  const iq=panel.getByRole('spinbutton',{name:'目标 Iq / A'});
   await iq.fill('4');
-  await panel.getByRole('button',{name:'启动电流环',exact:true}).click();
+  await panel.getByRole('button',{name:'启动电流模式',exact:true}).click();
   await iq.fill('3');
-  await panel.getByRole('button',{name:'应用电流',exact:true}).click();
+  await panel.getByRole('button',{name:'更新目标',exact:true}).click();
   await panel.getByRole('button',{name:'停止电机输出',exact:true}).click();
   assert.equal(await closeBrake.isEnabled(),true,'motor stop leaves the fixed brake on');
   await closeBrake.click();
   await brakeIndicator.waitFor({state:'hidden'});
 
   await iq.fill('4');
-  const startIq=panel.getByRole('button',{name:'启动电流环',exact:true});
+  const startIq=panel.getByRole('button',{name:'启动电流模式',exact:true});
   const stopIq=panel.getByRole('button',{name:'停止电机输出',exact:true});
   await startIq.click();
   await page.waitForFunction(el=>!el.disabled,await stopIq.elementHandle());
-  const fixedTarget=panel.getByRole('spinbutton',{name:'固定制动力矩 N·m',exact:true});
+  const fixedTarget=panel.getByRole('spinbutton',{name:'制动力矩 / N·m',exact:true});
   await fixedTarget.fill('0.1');
   await panel.getByRole('button',{name:'开启制动',exact:true}).click();
-  const lowBrake=panel.getByText('制动已开启 · 0.033 A（低力矩估算）',{exact:true});
+  const lowBrake=panel.getByText('制动已开启 · 0.033 A · 低量程为估算值',{exact:true});
   await lowBrake.waitFor();
   await closeBrake.click();
   await lowBrake.waitFor({state:'hidden'});

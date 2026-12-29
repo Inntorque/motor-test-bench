@@ -2,9 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Bench} from '../browser/bench.ts';
 import {concat,crc16} from '../browser/bytes.ts';
-import {OP} from '../browser/mbp-codec.ts';
 import {SupplyFixture} from './fixtures/modbus-supply.js';
-import {VirtualBoard} from './fixtures/virtual-mbp.js';
+import {VirtualBoard} from './fixtures/virtual-foc.js';
 
 async function startBench(t) {
   const board=new VirtualBoard(), ru=new SupplyFixture(), ssj=new SupplyFixture('ssj');
@@ -21,7 +20,8 @@ async function startBench(t) {
   };
   const data=new Map(), store={
     get:async key=>data.get(key),put:async(key,value)=>data.set(key,structuredClone(value)),
-    entries:async prefix=>[...data].filter(([key])=>key.startsWith(prefix)).map(([,value])=>value),
+    latest:async (prefix,accept=()=>true)=>[...data].filter(([key])=>key.startsWith(prefix)).map(([,value])=>value)
+      .filter(accept).sort((a,b)=>b.startedAt-a.startedAt).slice(0,200),
   };
   const bench=new Bench(io,store,()=>{});
   await bench.initialize();
@@ -29,8 +29,7 @@ async function startBench(t) {
   const timer=setInterval(()=>{
     // This virtual shaft stops at the last calibrated brake setting.
     const loaded=ssj.coils.get(133) && ssj.settings[1]>=396;
-    board.speedRpm=board.state===2 && !loaded ? 120 : 0;
-    board.publish();
+    board.speedRpm=board.state===9 && !loaded ? 120 : 0;
     const torque=(loaded ? 257 : 241) + (++sequence % 3);
     const speed=board.speedRpm*10;
     const frame=Uint8Array.of(torque>>8,torque,speed>>8,speed);
@@ -51,17 +50,17 @@ async function startBench(t) {
   ru.coils.set(133,true);ru.cc=true;ru.measuredCurrent=2000;
   await bench.channels['motor-supply'].connect({device:'ru'});
   const command=(path,body)=>bench.request(path,'POST',body,{
-    'x-motorbench-token':bench.token,'x-workbench-client':'virtual-dyno-workbench','x-control-epoch':String(bench.epoch),
+    'x-motorbench-token':bench.token,'x-workbench-client':'virtual-speed-workbench','x-control-epoch':String(bench.epoch),
   });
-  await command('/api/coupled-current/start',{mode:'torque_sweep',motorMode:'dyno',brake:{startNm:2.5,stepNm:.2,maxNm:2.7}});
+  await command('/api/coupled-current/start',{mode:'speed',targetRpm:120,brake:{startNm:2.5,stepNm:.2,maxNm:2.7}});
   const run=bench.coupled.run;
-  await bench.device.wait(()=>run.phase==='awaiting_load' || !run.running,5000,'等待模拟驱动满转超时');
+  await bench.device.wait(()=>run.phase==='awaiting_load' || !run.running,5000,'等待模拟驱动空载超时');
   assert.equal(run.phase,'awaiting_load',run.reason);
   await command('/api/coupled-current/load',{id:run.id});
   return {bench,board,ru,ssj,run};
 }
 
-test('MBP dyno with RU at 20 A in CC reaches the final calibrated brake step and reports a powered stall',{timeout:18000},async t=>{
+test('v4 speed mode with RU at 20 A in CC reaches the final calibrated brake step and reports a powered stall',{timeout:18000},async t=>{
   const {bench,board,ru,ssj,run}=await startBench(t);
   let glitched=false, readAfterGlitch=false;
   ru.editReply=(reply,func,register)=>{
@@ -77,8 +76,8 @@ test('MBP dyno with RU at 20 A in CC reaches the final calibrated brake step and
   assert.deepEqual(run.characteristicPoints.map(p=>[p.kind,p.torque]),[['stage',2.5],['stall',2.7]]);
   assert.ok(run.characteristicPoints[1].measuredTorque<2.7);
   assert.equal(run.characteristicPoints[0].current,20);
-  assert.equal(board.commands.filter(c=>c.opcode===OP.start).length,1);
-  assert.equal(board.state,0);assert.equal(ssj.coils.get(133),false);
+  assert.equal(board.commands.filter(c=>c.action===3).length,1);
+  assert.equal(board.state,8);assert.equal(ssj.coils.get(133),false);
 });
 
 test('RU opens its output on OCP mid-sweep: record the confirmed trip and release the brake without declaring a peak',{timeout:13000},async t=>{
@@ -94,6 +93,6 @@ test('RU opens its output on OCP mid-sweep: record the confirmed trip and releas
   assert.equal(bench.lastPowerFault.evidence.second.status & 128,0);
   const report=JSON.parse((await bench.recordings.file(run.recordingId,'report.json')).body);
   assert.equal(report.characteristicRuns.find(summary=>summary.id===run.id).reason,run.reason);
-  assert.equal(board.state,0);assert.equal(ssj.coils.get(133),false);
-  assert.equal(board.commands.filter(c=>c.opcode===OP.start).length,1);
+  assert.equal(board.state,8);assert.equal(ssj.coils.get(133),false);
+  assert.equal(board.commands.filter(c=>c.action===3).length,1);
 });

@@ -133,7 +133,7 @@ export function motorElectricalSample(device, now = Date.now() / 1000) {
 
 export function motorOutputFeedback(device) {
   const snapshot = device?.connected ? device.snapshot : null;
-  const ratio = device?.testSubject?.testSetup?.ratio;
+  const ratio = snapshot?.outputAxis ? 1 : device?.testSubject?.testSetup?.ratio;
   const feedback = snapshot?.feedback;
   if (!Number.isFinite(ratio) || ratio <= 0 || feedback?.position_stale !== false)
     return {positionDeg:null, speedRpm:null};

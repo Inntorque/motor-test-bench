@@ -10,10 +10,12 @@ class MemoryStore {
   data = new Map(); queries = [];
   async get(key) {return structuredClone(this.data.get(key));}
   async put(key,value) {this.data.set(key,structuredClone(value));}
+  async count(prefix) {return (await this.entries(prefix)).length;}
+  async latest(prefix,accept=()=>true) {return (await this.entries(prefix)).filter(accept).sort((a,b)=>b.startedAt-a.startedAt).slice(0,200);}
   async entries(prefix) {this.queries.push(prefix);return [...this.data].filter(([key]) => key.startsWith(prefix)).sort(([a],[b]) => a.localeCompare(b)).map(([,value]) => structuredClone(value));}
 }
 function deferred() {let resolve;const promise = new Promise(done => {resolve = done;});return {promise,resolve};}
-const snapshot = () => ({receivedAt:utc(),motor:{state:0,output_on:false,mode:1,updated_at:utc()},readiness:{flags:37},ntc:{valid:true,fault:false,age_s:0,temp_c:25,limit_c:45},encoder:{valid:true,stale:false},feedback:{iq_a:0,id_a:0,speed_rpm:0,position_deg:0,updated_at:utc(),position_at:utc(),stale:false,position_stale:false},capabilities:{modes:58,fields:(1 << 24) - 1,maximumOutput:true},limits:{517:-30000,519:20000000},limitA:30,supportedMaxA:30,fullTargetA:10});
+const snapshot = () => ({receivedAt:utc(),motor:{state:0,output_on:false,mode:1,updated_at:utc()},readiness:{flags:37},ntc:{valid:true,fault:false,age_s:0,temp_c:25,limit_c:45},encoder:{valid:true,stale:false},feedback:{iq_a:0,id_a:0,speed_rpm:0,position_deg:0,updated_at:utc(),position_at:utc(),stale:false,position_stale:false},zeroFlags:0x8f,limits:{currentA:20,speedRpm:1000,torqueNm:5,shortest:true},limitA:30,supportedMaxA:30,fullTargetA:10});
 const noIo = {call:async () => []};
 async function bench(store = new MemoryStore()) {const env = new Bench(noIo,store,() => {});await env.subjects.initialize();return env;}
 const client = env => ({'x-motorbench-token':env.token,'x-workbench-client':'browser-test-client-0001','x-control-epoch':String(env.epoch)});
@@ -37,10 +39,10 @@ test('recording persists every raw sensor frame, freezes names and setup, and hi
   const report = await recorder.start({name:'native run'});subject = {motor:{name:'motor B'},testSetup:{ratio:9}};
   recorder.observe('sensor_frames',{config:{torqueDecimals:2,speedDecimals:1},frames:Array.from({length:1000},(_,index) => [index + 1,utc(),-123,250])});
   await recorder.stop(report.id);
-  const jsonl = await recorder.file(report.id,'timeline.jsonl'), rows = jsonl.body.trim().split('\n').map(row => JSON.parse(row));
+  const jsonl = await recorder.file(report.id,'timeline.jsonl'), rows = (await jsonl.body.text()).trim().split('\n').map(row => JSON.parse(row));
   const frames = rows.filter(row => row.source === 'sensor_frames');assert.equal(frames.length,1000);assert.equal(frames[999].sensor_sequence,1000);assert.equal(frames[0].torque_Nm,-1.23);assert.equal(frames[0].motor_name,'motor A');assert.equal(frames[0].driver_board_name,'driver A');assert.equal(frames[0].reduction_ratio,1);
   store.queries = [];assert.equal((await recorder.history()).length,1);assert.deepEqual(store.queries,['reports:recordings:']);
-  const csv = await recorder.file(report.id,'timeline.csv');assert.ok(csv.body.includes('sensor_sequence'));assert.ok(csv.body.includes('motor A'));
+  const csv = await recorder.file(report.id,'timeline.csv');assert.ok((await csv.body.text()).includes('sensor_sequence'));assert.ok((await csv.body.text()).includes('motor A'));
 });
 
 test('a failed IndexedDB chunk write retains the buffered samples and retries the same chunk number',async t => {
@@ -52,22 +54,26 @@ test('a failed IndexedDB chunk write retains the buffered samples and retries th
   fail = false;await recorder.flush();assert.equal(recorder.buffer.length,0);assert.equal(recorder.part,1);await recorder.stop(report.id);
 });
 
-test('STOP during prepare cancels a pending current start before any START command is sent',async () => {
-  const gate = deferred();let starts = 0;
-  const device = {snapshot,refreshReadiness:async () => {},prepare:() => gate.promise,start:async () => {starts++;},stop:async () => ({deviceDisabled:true})};
-  const motor = new CurrentMotor(device,{});await motor.start({mode:'maximum_output',busLimitA:20,busVoltageV:24});
-  const task = motor.task;await motor.stop();gate.resolve(123);await task;
-  assert.equal(starts,0);assert.equal(motor.run.running,false);assert.equal(motor.run.stopConfirmed,true);
+test('STOP during a grouped start cancels the remaining writes',async()=>{
+  const entered=deferred(),gate=deferred();
+  const device={snapshot,refreshReadiness:async()=>{},stop:async()=>{},control:async(_target,_update,check)=>{
+    entered.resolve();await gate.promise;check();assert.fail('start was not cancelled');
+  }};
+  const motor=new CurrentMotor(device,{});
+  const start=motor.start({mode:'speed',targetRpm:20});
+  await entered.promise;await motor.stop();gate.resolve();
+  await assert.rejects(start,/停止取消/);
+  assert.equal(motor.run.stopConfirmed,true);
 });
 
 test('STOP during the fresh readiness read cancels start before preparing any run',async () => {
   const gate = deferred();
-  const device = {snapshot,refreshReadiness:() => gate.promise,prepare:async () => assert.fail('cancelled start must not prepare'),stop:async () => ({deviceDisabled:true})};
+  const device = {snapshot,refreshReadiness:() => gate.promise,control:async () => assert.fail('cancelled start must not prepare'),stop:async () => ({deviceDisabled:true})};
   const motor = new CurrentMotor(device,{});
-  const start = motor.start({mode:'maximum_output'});
+  const start = motor.start({mode:'speed',targetRpm:100});
   await motor.stop();
   gate.resolve();
-  await assert.rejects(start,/启动已被停止取消/);
+  await assert.rejects(start,/停止取消/);
   assert.equal(motor.run.running,false);
 });
 
@@ -75,14 +81,14 @@ test('STOP while the output journal is pending cancels the dispatch and never st
   const store = new MemoryStore(), env = await bench(store), entered = deferred(), release = deferred();let starts = 0;
   env.motor.status = () => ({connected:true});env.motor.start = async () => {starts++;};const put = store.put.bind(store);
   store.put = async (key,value) => {if (key === 'output-journal' && value.dirty) {entered.resolve();await release.promise;}return put(key,value);};
-  const request = env.request('/api/motor-current/start','POST',{mode:'maximum_output'},client(env));await entered.promise;
+  const request = env.request('/api/motor-current/start','POST',{mode:'speed',targetRpm:100},client(env));await entered.promise;
   env.beginStop('test');await env.stopTask;release.resolve();await assert.rejects(request,/停止取消/);assert.equal(starts,0);
 });
 
 test('journal failure prevents ON and does not call the motor execution layer',async () => {
   const store = new MemoryStore(), env = await bench(store);let starts = 0;
   env.motor.status = () => ({connected:true});env.motor.start = async () => {starts++;};store.put = async () => {throw new Error('storage full');};
-  await assert.rejects(env.request('/api/motor-current/start','POST',{mode:'maximum_output'},client(env)),/storage full/);assert.equal(starts,0);
+  await assert.rejects(env.request('/api/motor-current/start','POST',{mode:'speed',targetRpm:100},client(env)),/storage full/);assert.equal(starts,0);
 });
 
 test('a late PSU OFF request is drained while CAN STOP confirmation is pending',async () => {
@@ -99,20 +105,20 @@ test('STOP during automatic-record creation cannot launch the coupled motor late
   power.status = () => ({connected:true,config:{protocol:'ru',voltageDecimals:2,currentDecimals:2,measuredCurrentDecimals:2},snapshot:{receivedAt:utc(),status:128,settings:[1,2400,2000],measured:[2400,0]}});
   const brake = {config:{},output:async () => ({}),setValues:async () => ({}),status:() => ({connected:true})};
   const env = {channels:{'motor-supply':power,'brake-supply':brake},sensor:{status:() => ({connected:true,snapshot:{receivedAt:utc()}})},motor:{run:{running:false},device:{},status:() => ({snapshot:snapshot()}),start:async () => {starts++;}},brake:{run:{running:false},status:() => ({}),stop:async () => {}},safety:() => ({}),recordings:{live:null,start:async () => {entered.resolve();await release.promise;return {id:'test'};}},observe:() => {}};
-  const coupled = new CoupledCurrent(env);await coupled.start({mode:'torque_sweep',motorMode:'maximum_output',brake:{startNm:0,stepNm:.1,maxNm:1,intervalS:1}});await entered.promise;
+  const coupled = new CoupledCurrent(env);await coupled.start({mode:'speed',targetRpm:100,brake:{startNm:0,stepNm:.1,maxNm:1,intervalS:1}});await entered.promise;
   await coupled.stop();release.resolve();await coupled.task;assert.equal(starts,0);
 });
 
 test('STOP during specialized report creation cannot allocate a fresh task generation afterward',async () => {
-  const env = await bench(), entered = deferred(), release = deferred();let prepare = 0;
+  const env = await bench(), entered = deferred(), release = deferred();let starts = 0;
   const motor = (await env.subjects.create('motor','recipe motor')).item;
   const setup = (await env.subjects.saveSetup({motorId:motor.id,name:'bare',hasGearbox:false,ratio:1})).item;await env.subjects.select({motorId:motor.id,testSetupId:setup.id});
-  env.motor.status = () => ({connected:true,snapshot:snapshot()});env.motor.healthy = () => {};env.device.prepare = async () => {prepare++;};
+  env.motor.status = () => ({connected:true,snapshot:snapshot()});env.motor.healthy = () => {};env.motor.start = async () => {starts++;};
   env.sensor.status = () => ({connected:true,snapshot:{receivedAt:utc()}});
   const original = env.specialized.save.bind(env.specialized);let first = true;
   env.specialized.save = async report => {if (first) {first = false;entered.resolve();await release.promise;}return original(report);};
   const start = env.specialized.start({suite:'performance',test:'kt',motionConfirmed:true,iqLevelsA:[.5,1,1.5]},'automatic');await entered.promise;
-  env.epoch++;env.specialized.generation.automatic++;release.resolve();await assert.rejects(start,/停止取消/);assert.equal(prepare,0);assert.equal(env.specialized.active(),false);
+  env.epoch++;env.specialized.generation.automatic++;release.resolve();await assert.rejects(start,/停止取消/);assert.equal(starts,0);assert.equal(env.specialized.active(),false);
 });
 
 test('standstill confirmation uses fresh independent positions; repeated cached positions do not advance time',() => {
@@ -166,7 +172,7 @@ test('recovery never clears an unresolved power journal merely because CAN is al
   assert.equal(env.blocked,true);assert.equal((await store.get('output-journal')).dirty,true);
 });
 
-test('maximum-output torque sweep waits for the second click and completes all configured load steps',async t => {
+test('speed-mode torque sweep waits for the second click and completes all configured load steps',async t => {
   const env = await bench(), power = {config:{protocol:'ru',voltageDecimals:2,currentDecimals:2},status() {return {connected:true,config:this.config,snapshot:{config:this.config,receivedAt:utc(),status:128,settings:[1,2400,2000],measured:[2400,0]}};},async read() {return this.status();}};
   let current = 0,on = false,starts = 0,stops = 0;
   const channel = {config:{protocol:'ssj',voltageDecimals:2,currentDecimals:3},snapshot:{status:0},status() {return {connected:true,config:this.config,snapshot:{config:this.config,receivedAt:utc(),status:on ? 128 : 0,settings:[1,2400,current * 1000],measured:[2400,0]}};},async output(value,settings) {if(value)await this.setValues(settings);on = value;this.snapshot.status = on ? 128 : 0;return this.status();},async setValues(value) {current = value.current;},async read() {return this.status();}};
@@ -174,18 +180,18 @@ test('maximum-output torque sweep waits for the second click and completes all c
   env.sensor = {flushFrames() {},status:() => ({connected:true,snapshot:{receivedAt:utc(),torque:.1 + (on ? current * 4 : 0),speed:100,speedDecimals:1}})};
   env.device.bus = {closed:false};env.device.wait = async predicate => {assert.equal(!!predicate(),true);};
   env.motor.status = () => {const s=snapshot();s.motor.output_on=!!env.motor.run.running;return {connected:true,snapshot:s,run:env.motor.run};};
-  env.motor.start = async data => {assert.equal(data.mode,'maximum_output');starts++;env.motor.run = {running:true,phase:'running',mode:'maximum_output',maximumRequested:true,maximumRequestedAt:0};};
+  env.motor.start = async data => {assert.equal(data.mode,'speed');starts++;env.motor.run = {running:true,phase:'running',mode:'speed',limitReached:true};};
   env.motor.stop = async () => {stops++;env.motor.run.running = false;};
   env.brake = {run:{running:false},status:() => ({}),stop:async () => channel.output(false)};
   env.coupled = new CoupledCurrent(env);t.after(() => clearInterval(env.recordings.timer));
-  await env.coupled.start({mode:'torque_sweep',motorMode:'maximum_output',brake:{startNm:0,stepNm:.2,maxNm:.4,intervalS:.5}});
+  await env.coupled.start({mode:'speed',targetRpm:100,brake:{startNm:0,stepNm:.2,maxNm:.4,intervalS:.5}});
   const deadline = Date.now() + 3000;while (env.coupled.run.phase !== 'awaiting_load' && Date.now() < deadline) await new Promise(done => setTimeout(done,10));
   assert.equal(env.coupled.run.phase,'awaiting_load');assert.deepEqual(env.coupled.run.characteristicPoints,[]);await new Promise(done => setTimeout(done,100));assert.equal(on,false);assert.equal(starts,1);
   env.coupled.load({id:env.coupled.run.id});await env.coupled.task;
   assert.deepEqual(env.coupled.run.characteristicPoints.map(p=>p.torque),[0,.2,.4]);assert.ok(env.coupled.run.characteristicPoints.every(p=>p.startedAt>=env.coupled.run.loadStartedAt));
   assert.equal(env.coupled.run.loadSteps,3);assert.match(env.coupled.run.reason,/阶梯完成/);assert.equal(env.coupled.run.stopConfirmed,true);assert.equal(on,false);assert.equal(stops,1);
   const reports = await env.recordings.history();assert.equal(reports.length,1);assert.equal(reports[0].running,false);
-  await env.coupled.start({mode:'torque_sweep',motorMode:'maximum_output',brake:{startNm:0,stepNm:.2,maxNm:.4}});
+  await env.coupled.start({mode:'speed',targetRpm:100,brake:{startNm:0,stepNm:.2,maxNm:.4}});
   while(env.coupled.run.phase==='checking')await new Promise(done=>setTimeout(done,10));
   assert.equal(env.coupled.run.phase,'awaiting_load',env.coupled.run.reason);
   env.coupled.load({id:env.coupled.run.id});
@@ -202,17 +208,17 @@ test('browser specialized recipes finish and retain named geared/bare records, s
     const motor = (await env.subjects.create('motor','recipe fixture motor')).item;
     const setup = (await env.subjects.saveSetup({motorId:motor.id,name:suite === 'position' ? 'geared' : 'bare',hasGearbox:suite === 'position',ratio:suite === 'position' ? 9 : 1})).item;
     await env.subjects.select({motorId:motor.id,testSetupId:setup.id});
-    env.motor.status = () => {const s = snapshot();s.motor.output_on = enabled;s.motor.state = enabled ? 2 : 0;s.motor.mode = mode;s.feedback.position_deg = mode === 4 ? target / 1000000 * 360 : 0;s.feedback.iq_a = mode === 1 ? target / 1000 : 0;s.feedback.id_a = 0;s.feedback.speed_rpm = 0;return {connected:true,snapshot:s,run:env.motor.run};};
+    env.motor.status = () => {const s = snapshot();s.outputAxis = true;s.motor.output_on = enabled;s.motor.state = enabled ? 2 : 0;s.motor.mode = mode;s.feedback.position_deg = mode === 'mit' ? target : 0;s.feedback.iq_a = mode === 'current' ? target : 0;s.feedback.id_a = 0;s.feedback.speed_rpm = 0;return {connected:true,snapshot:s,run:env.motor.run};};
     env.motor.healthy = () => {};env.motor.stop = async () => {enabled = false;env.motor.run.running = false;};
-    const {O} = await import('../browser/mbp-codec.ts');env.device.prepare = async config => {mode = config[O.run_mode];return 1;};
-    env.device.start = async () => {enabled = true;};env.device.setTarget = async (_oid,value) => {target = Number(value);return {};};
-    env.sensor = {flushFrames() {},status:() => ({connected:true,snapshot:{receivedAt:utc(),torque:target / 1000 * 2,speed:0}}),batch:() => ({frames:[]})};
+    env.motor.start = async command => {enabled=true;mode=command.mode;env.motor.run={running:true,scriptId:command.scriptId};};
+    env.motor.update = async command => {target=command.positionDeg??command.targetA??command.targetRpm;};
+    env.sensor = {flushFrames() {},status:() => ({connected:true,snapshot:{receivedAt:utc(),torque:target * 2,speed:0}}),batch:() => ({frames:[]})};
     t.after(() => clearInterval(env.recordings.timer));
-    const body = {suite,motionConfirmed:true,durationS:.25,windowS:.1,settleS:0,dwellS:.25,coolingS:.1,iqLevelsA:[.5,1,1.5],positionsDeg:[0,90],cycles:1};
+    const body = {suite,motionConfirmed:true,durationS:.25,windowS:.1,settleS:0,dwellS:.25,coolingS:.1,iqLevelsA:[.5,1,1.5],positionsDeg:[0,90],cycles:1,speedRpm:30,limitNm:.3};
     const {current} = await env.specialized.start(body,'automatic');await env.specialized.tasks.automatic;
     const report = await env.store.get('reports:automatic:' + current.id);
     assert.equal(report.state,'completed',report.reason);assert.equal(report.stopConfirmed,true);assert.equal(enabled,false);assert.equal(report.testSubject.motor.name,'recipe fixture motor');assert.equal(report.config.ratio,setup.ratio);
-    const file = await env.specialized.file('automatic',current.id,'timeline.jsonl');assert.ok(file.body.includes('source_received_unix_s'));
+    const file = await env.specialized.file('automatic',current.id,'timeline.jsonl');assert.ok((await file.body.text()).includes('source_received_unix_s'));
     if (suite === 'position') {assert.equal(report.positionVisits.length,4);assert.equal(report.positionVisits[1].targetDeg,90);assert.equal(report.positionVisits[1].meanDeg,90);}
     if (suite === 'thermal') assert.ok(report.thermal.count >= 3);
   });
@@ -241,7 +247,7 @@ test('failed autonomous stop retains uncertainty and invokes the original power-
   assert.match(env.coupled.run.stopErrors[0],/CAN link lost/);
   let restarted=false;
   env.coupled.sweep=async()=>{restarted=true;};
-  await env.coupled.start({mode:'torque_sweep',brake:{startNm:0,stepNm:.1,maxNm:1,intervalS:1}});
+  await env.coupled.start({mode:'speed',targetRpm:120,brake:{startNm:0,stepNm:.1,maxNm:1,intervalS:1}});
   assert.equal(restarted,true,'a confirmed discharge must release the coupled start gate');
   env.channels['brake-supply'].config={};
   env.brake.stop=async()=>{throw new Error('brake OFF not confirmed');};
@@ -261,11 +267,11 @@ test('0.15 Nm sweep records a powered stall once and never appends post-stop zer
   env.sensor={flushFrames(){},status:()=>({connected:true,snapshot:{receivedAt:utc(),torque:stalled()?.26:(env.coupled.run.targetNm||.02),speed:stalled()?0:100,torqueDecimals:2,speedDecimals:1}})};
   env.device.bus={closed:false};env.device.wait=async predicate=>assert.equal(!!predicate(),true);
   env.motor.status=()=>{const s=snapshot();s.motor.state=env.motor.run.running?2:0;s.motor.output_on=!!env.motor.run.running;s.feedback.speed_rpm=stalled()?0:100;return {connected:true,snapshot:s,run:env.motor.run};};
-  env.motor.start=async()=>{env.motor.run={running:true,phase:'running',mode:'maximum_output',maximumRequested:true,maximumRequestedAt:0};};
+  env.motor.start=async()=>{env.motor.run={running:true,phase:'running',mode:'speed',limitReached:true};};
   env.motor.stop=async()=>{env.motor.run.running=false;};
   env.brake={run:{running:false},status:()=>({}),stop:async()=>brake.output(false)};
   env.coupled=new CoupledCurrent(env);t.after(()=>clearInterval(env.recordings.timer));
-  await env.coupled.start({mode:'torque_sweep',motorMode:'maximum_output',brake:{startNm:0,stepNm:.15,maxNm:1,intervalS:.5}});
+  await env.coupled.start({mode:'speed',targetRpm:100,brake:{startNm:0,stepNm:.15,maxNm:1,intervalS:.5}});
   const deadline=Date.now()+3000;while(env.coupled.run.phase!=='awaiting_load'&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(env.coupled.run.phase,'awaiting_load');assert.deepEqual(env.coupled.run.characteristicPoints,[]);
   env.coupled.load({id:env.coupled.run.id});await env.coupled.task;

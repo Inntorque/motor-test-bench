@@ -5,7 +5,7 @@ import {utc} from '../browser/bytes.ts';
 
 async function fixture(journal={dirty:true,expected:['motor-supply','brake-supply','current-motor'],motorMayBeOn:true}) {
   const data=new Map([['output-journal',journal]]);
-  const store={get:async key=>structuredClone(data.get(key)),put:async(key,value)=>data.set(key,structuredClone(value)),entries:async()=>[]};
+  const store={get:async key=>structuredClone(data.get(key)),put:async(key,value)=>data.set(key,structuredClone(value)),latest:async()=>[]};
   const env=new Bench({call:async()=>{throw new Error('Recovery must not issue device commands');}},store,()=>{});
   await env.initialize();env.timers.forEach(clearInterval);
   const devices={
@@ -26,7 +26,7 @@ test('reconnecting with fresh disabled drive and brake releases the old journal 
   assert.equal(env.recoveryExpected,null);
   assert.deepEqual(data.get('output-journal'),{dirty:true,expected:['motor-supply'],motorMayBeOn:false});
   let started=false;env.coupled.sweep=async()=>{started=true;};
-  await env.coupled.start({mode:'torque_sweep',brake:{startNm:0,stepNm:.1,intervalS:1,maxNm:1}});
+  await env.coupled.start({mode:'speed',targetRpm:120,brake:{startNm:0,stepNm:.1,intervalS:1,maxNm:1}});
   assert.equal(started,true);
 });
 
@@ -64,9 +64,9 @@ test('reopening with powered fixed brake and disabled drive allows independent I
   let started=false;
   env.motor.start=async data=>{started=true;assert.equal(data.independent,true);};
   const headers={'x-motorbench-token':env.token,'x-workbench-client':'recovered-brake-test','x-control-epoch':String(env.epoch)};
-  await env.request('/api/motor-current/start','POST',{mode:'current_loop',targetA:4},headers);
+  await env.request('/api/motor-current/start','POST',{mode:'current',targetA:4},headers);
   assert.equal(started,true);
-  await assert.rejects(env.coupled.start({mode:'torque_sweep'}),/已有输出任务/);
+  await assert.rejects(env.coupled.start({mode:'current',targetA:2}),/已有输出任务/);
   env.channels['brake-supply'].output=async on=>{assert.equal(on,false);devices['brake-supply'].snapshot.status=16;};
   await env.request('/api/brake-current/fixed-output','POST',{on:false},headers);
   assert.equal(env.brake.run.running,false);
@@ -164,6 +164,24 @@ test('a clean launch with no connections does not ask for a stop',async()=>{
   assert.equal(env.blocked,false);assert.equal(env.reason,'');assert.equal(env.motor.run.stopConfirmed,null);
 });
 
+test('a saved power-only journal with no hardware does not turn idle stop clicks into failed stops',async()=>{
+  const journal={dirty:true,expected:['motor-supply'],motorMayBeOn:false};
+  const {env,data}=await fixture(journal);
+  const before=env.safety();
+  assert.equal(before.waitingForSupply,true);
+  assert.match(before.reason,/连接电机电源.*上次/);
+  assert.deepEqual(before.stopTargets,{motor:false,both:false});
+  for(const route of ['coupled-current/stop','motor-current/stop-output']){
+    const result=await env.request('/api/'+route,'POST',{}, {'x-motorbench-token':env.token});
+    assert.equal(result.skipped,true);
+  }
+  await env.request('/api/connections/disconnect','POST',{}, {'x-motorbench-token':env.token});
+  assert.deepEqual(env.safety(),before);
+  assert.equal(env.coupled.run.phase,'idle');
+  assert.equal(env.motor.run.stopConfirmed,null);
+  assert.deepEqual(data.get('output-journal'),journal);
+});
+
 test('a known powered supply alone is not mistaken for an enabled motor',async()=>{
   const {env,devices,data}=await fixture({dirty:true,expected:['motor-supply'],motorMayBeOn:false});
   devices['current-motor'].connected=false;devices['brake-supply'].connected=false;
@@ -187,6 +205,6 @@ test('catalog management while waiting for stop feedback leaves the output inter
   assert.equal(env.owner,null);
   assert.equal(env.blocked,true);
   assert.deepEqual(data.get('output-journal'),journal);
-  await assert.rejects(post('motor-current/start',{}),/停机尚未确认/);
+  await assert.rejects(post('motor-current/start',{mode:'speed',targetRpm:1}),/停机尚未确认/);
   await assert.rejects(env.request('/api/test-subjects/delete','POST',{kind:'motor',id:motor.id},{}),/令牌/);
 });

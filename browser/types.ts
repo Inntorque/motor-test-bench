@@ -5,8 +5,8 @@ export interface StopEvidence {
 export interface TorqueConfig {startNm: number; stepNm: number; maxNm: number; intervalS: number}
 export interface RunState {
   motorName?: string; characteristicSchema?: number; characteristicPoints?: import('./characteristic-points.ts').CharacteristicPoint[];
-  acquisitionManaged?: boolean; recordingError?: string; stopErrors?: string[]; running?: boolean; phase?: string; reason?: string; stopConfirmed?: boolean | null;
-  id?: string; mode?: string; independent?: boolean; motorMode?: string; recordingId?: string; scriptId?: number;
+  recordingError?: string; stopErrors?: string[]; running?: boolean; phase?: string; reason?: string; stopConfirmed?: boolean | null;
+  id?: string; mode?: import('./foc-modes.ts').MotorMode|'fixed_torque'; independent?: boolean; recordingId?: string; scriptId?: string;
   targetA?: number; elapsed?: number; steps?: number; stepA?: number; intervalS?: number;
   durationS?: number; limitA?: number; deviceLimitA?: number; limitReached?: boolean;
   peakIqA?: number; lastTargetA?: number; stopMethod?: string; startedAt?: number;
@@ -17,5 +17,4 @@ export interface RunState {
   measurementEndedAt?: number;
   postStopTailState?: 'collecting' | 'zero' | 'timeout' | 'disconnected' | 'cancelled' | 'unconfirmed';
   postStopZero?: {receivedAt: number; torque: number; speed: number};
-  maximumConfig?: {busLimitA: number; busVoltageV: number; maxPhaseA: number; negativeIdMinA: number; maxSpeedRpm: number};
 }

@@ -20,7 +20,9 @@ try{
   const app=join(portable,'versions',version);
   execFileSync(process.execPath,[join(root,'desktop/package.mjs'),app],{cwd:root,stdio:'inherit',env:{...process.env,BENCH_PLATFORM:platform}});
   const launcher=join(portable,platform==='win32'?'测功机.exe':'测功机');
-  execFileSync(go,['build','-trimpath','-ldflags',platform==='win32'?'-s -w -H windowsgui':'-s -w','-o',launcher,'.'],{cwd:join(root,'desktop/launcher'),stdio:'inherit',env:{...process.env,CGO_ENABLED:'0',GOOS:platform==='win32'?'windows':'linux',GOARCH:'amd64'}});
+  const buildGo=(file,flags,...args)=>execFileSync(go,['build','-trimpath',...args,'-ldflags','-s -w '+flags,'-o',file,'.'],{
+    cwd:join(root,'desktop/launcher'),stdio:'inherit',env:{...process.env,CGO_ENABLED:'0',GOOS:platform==='win32'?'windows':'linux',GOARCH:'amd64'}});
+  buildGo(launcher,platform==='win32'?'-H windowsgui':'');
   await writeFile(join(portable,'active.json'),JSON.stringify({version}));
   await cp(join(root,'desktop/release-public-key.pem'),join(portable,'release-public-key.pem'));
   await cp(join(root,'desktop/update-source.json'),join(portable,'update-source.json'));
@@ -38,22 +40,27 @@ try{
   };
   const portableName=`${name}-${version}-portable.zip`;
   pack(portable,join(work,portableName));
-  const files=[];
-  const assets=[portableName,updateName];
-  for(const name of assets){
+  const describe=async name=>{
     const hash=createHash('sha256');let size=0;
     for await(const chunk of createReadStream(join(work,name))){size+=chunk.length;hash.update(chunk);}
-    files.push({name,size,sha256:hash.digest('hex')});
-  }
-  const {size,sha256}=files.find(file=>file.name===updateName);
+    return {name,size,sha256:hash.digest('hex')};
+  };
+  const updateFile=await describe(updateName);
+  const {size,sha256}=updateFile;
   const source=JSON.parse(await readFile(join(root,'desktop/update-source.json'),'utf8'));
   const release={schema:1,version,platform,arch,minLauncher:1,protocolMajor:1,dataSchema:3,size,sha256,url:`https://github.com/${source.repository}/releases/download/v${version}/${updateName}`,notes:await readFile(join(root,'docs/releases',`${version}.md`),'utf8')};
   const updateManifest=`update-${platform}-${arch}.json`,index=`artifacts-${platform}-${arch}.json`;
   await writeSigned(updateManifest,release);
+  const upgradeName=`upgrade-${platform}-${arch}-${version}.zip`,upgrade=join(work,'upgrade');
+  const manifest=await readFile(join(work,updateManifest),'base64');
+  await mkdir(upgrade);
+  buildGo(join(upgrade,platform==='win32'?'在线升级测功机.exe':'在线升级测功机'),'-X main.signedManifest='+manifest,'-tags','onlineupgrade');
+  pack(upgrade,join(work,upgradeName));
+  const files=[await describe(portableName),updateFile,await describe(upgradeName)];
   await writeSigned(index,{version,platform,arch,files});
   execFileSync(process.execPath,[join(root,'scripts/verify_release.mjs'),work,platform],{cwd:root,stdio:'inherit'});
   await mkdir(output,{recursive:true});
-  for(const name of [...assets,updateManifest,index])await rename(join(work,name),join(output,name));
+  for(const name of [...files.map(file=>file.name),updateManifest,index])await rename(join(work,name),join(output,name));
 }finally{
   await rm(work,{recursive:true,force:true});
 }

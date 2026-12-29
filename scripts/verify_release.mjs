@@ -21,7 +21,7 @@ for(const platform of platformFilter?[platformFilter]:platforms){
   const release=verifiedRelease(await json(`update-${platform}-${arch}.json`),key,{platform,arch});
   assert.equal(release.version,version);
   const updateName=`update-${platform}-${arch}-${version}.zip`;
-  const names=[`InntorqueBench-${platform}-${arch}-${version}-portable.zip`,updateName];
+  const names=[`InntorqueBench-${platform}-${arch}-${version}-portable.zip`,updateName,`upgrade-${platform}-${arch}-${version}.zip`];
   assert.deepEqual(index.files.map(f=>f.name).sort(),names.sort());
   for(const file of index.files){
     const hash=createHash('sha256');let size=0;
@@ -30,7 +30,8 @@ for(const platform of platformFilter?[platformFilter]:platforms){
     assert.equal(hash.digest('hex'),file.sha256,file.name);
     if(file.name===updateName){
       assert.equal(release.sha256,file.sha256);assert.equal(release.size,file.size);
-      assert.equal(new URL(release.url).pathname.split('/').at(-1),updateName);
+      const source=JSON.parse(await readFile(join(root,'desktop/update-source.json'),'utf8'));
+      assert.equal(release.url,`https://github.com/${source.repository}/releases/download/v${version}/${updateName}`);
     }
   }
 }

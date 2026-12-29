@@ -1,23 +1,24 @@
 import type {ApiOptions} from './apiClient.ts';
 import type {DeviceMap, WorkbenchDevice} from './types.ts';
 import {apiFetch,StopConfirmationError} from './apiClient.ts';
-import {sensorFrameBatch,subscribeSensorFrames,subscribeDevices} from './deviceStore.ts';
-import {useChartVisibility} from './useChartVisibility.ts';
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { appendSamples, plotColumns } from "./livePerformance.ts";
+import {sensorFrameBatch,subscribeSensorFrames,subscribeDevices,subscribeReadings} from './deviceStore.ts';
+import RecordSearch, {recordFilter} from './RecordSearch.tsx';
+import {Icon,Plot,ELECTRICAL_METRICS} from './BenchPlots.tsx';
+import { useEffect, useMemo, useRef, useState } from "react";
+import { appendSamples } from "./livePerformance.ts";
 import { useLiveActions } from "./useLiveActions.ts";
 import AutoSaveStatus from "./AutoSaveStatus.tsx";
 import DesktopDevices from "./DesktopDevices.tsx";
-import ControlDialog from "./ControlDialog.tsx";
-import MotorCurrentPanel from "./MotorCurrentPanel.tsx";
-import CoupledCurrentPanel from "./CoupledCurrentPanel.tsx";
-import BrakeCurrentPanel from "./BrakeCurrentPanel.tsx";
+
+import CoupledCurrentPanel, {useControlDraft} from "./CoupledCurrentPanel.tsx";
+import {SupplyPanel,SensorPanel,Settings,type WorkbenchPort} from './DevicePanels.tsx';
+import {CHANNELS,SUPPLIES,DEFAULT_SENSOR_CONFIG,loadConfig,loadSensorConfig,numberText} from './deviceSettings.ts';
 import TorqueCharacteristics from "./TorqueCharacteristics.tsx";
 import EncoderCompareView from "./EncoderCompareView.tsx";
 import {LoadTrial} from './loadTrial.ts';
-import SpecializedTestsPanel from "./SpecializedTestsPanel.tsx";
+import SpecializedTestsPanel, {useTestDrafts} from "./SpecializedTestsPanel.tsx";
 import TestSubjectPicker, {subjectText} from './TestSubjectPicker.tsx';
-import {supplyMeasurements, supplyPoint, supplyReadbackPoint, BRAKE_SUPPLY_CURRENT_LIMIT, MOTOR_SUPPLY_CURRENT_LIMIT, MOTOR_SUPPLY_PRESET_CURRENT_A, brakeModeText, supplyOperatingMode} from './supplyPolicy.ts';
+import {supplyMeasurements as snapshotValues,supplyPoint,supplyReadbackPoint} from './supplyPolicy.ts';
 import {
   STORE_KEY,
   readRecords,
@@ -26,62 +27,13 @@ import {
   relativeSamples,
   eventCsv,
 } from "./records.ts";
-import { toCsv, formatDuration, shaftPowerKw as calculateShaftPowerKw, motorTemperatureC, motorTargetCurrentA, motorLiveCurrents, motorElectricalSample, characteristicAxisMax } from "./model.ts";
-const BROWSER_DIRECT = Boolean(globalThis.INNTORQUE_BROWSER_DIRECT);
+import { toCsv, formatDuration, shaftPowerKw as calculateShaftPowerKw, motorTemperatureC, motorTargetCurrentA, motorLiveCurrents, motorElectricalSample } from "./model.ts";
 const DESKTOP = Boolean(globalThis.window?.inntorqueDesktop);
+const appIcon = new URL('../../desktop/icon.svg',import.meta.url).href;
 
 const MAX_SAMPLES = 1500;
 const SENSOR_POLL_MS = 50;
 const LIVE_SAMPLE_LIMIT = 60000;
-const ELECTRICAL_METRICS = {
-  busVoltage: {label:'母线电压',unit:'V',color:'#2563bd'},
-  busCurrent: {label:'板端母线电流',unit:'A',color:'#158078',signed:true},
-  phaseIU: {label:'U 相电流',unit:'A',color:'#bd6028',signed:true},
-  phaseIV: {label:'V 相电流',unit:'A',color:'#318978',signed:true},
-  phaseIW: {label:'W 相电流',unit:'A',color:'#3479df',signed:true},
-  phaseVU: {label:'U 相电压',unit:'V',color:'#bd6028',signed:true},
-  phaseVV: {label:'V 相电压',unit:'V',color:'#318978',signed:true},
-  phaseVW: {label:'W 相电压',unit:'V',color:'#3479df',signed:true},
-};
-const CHANNELS = [
-  {
-    key: "motorConnected", id: "current-motor",
-    name: "电机驱动板",
-    icon: "motor",
-    detail: "MBP/1 · 电机 Iq 电流环",
-  },
-  {
-    key: "sensorConnected", id: "torque-sensor",
-    name: "动态扭矩传感器",
-    icon: "sensor",
-    detail: "独立 RS485 · 只读测量",
-  },
-  {
-    key: "supplyConnected", id: "brake-supply",
-    name: "制动电源",
-    icon: "power",
-    detail: "Modbus RTU · 制动负载",
-  },
-  {
-    key: "motorSupplyConnected", id: "motor-supply",
-    name: "电机电源",
-    icon: "power",
-    detail: "万瑞达 RU · Modbus RTU",
-  },
-];
-
-const SUPPLIES = [
-  { id: "motor-supply", title: "电机电源", role: "驱动侧供电", icon: "motor", stateKey: "motorSupplyConnected" },
-  { id: "brake-supply", title: "制动电源", role: "制动线圈加载", icon: "power", stateKey: "supplyConnected" },
-];
-const DEFAULT_CONFIG = {
-  transport: "serial", device: "", host: "", tcpPort: "", baud: "9600",
-  address: "1", parity: "N", stopbits: "1", voltageDecimals: "2",
-  currentDecimals: "2", ratedVoltage: "", ratedCurrent: "",
-  maxVoltage: "", maxCurrent: "",
-};
-const DEFAULT_SENSOR_CONFIG = { device: "", protocol: "modbus", baud: "19200", address: "1", stopbits: "2", torqueDecimals: "2", speedDecimals: "1" };
-
 function initialBenchState() {
   return {
     range: 100, t: 0, torque: null, speed: null, current: null,
@@ -91,553 +43,6 @@ function initialBenchState() {
     motorSupplyVoltage: null, motorSupplyCurrent: null, motorSupplyPower: null,
     brakeSupplyVoltage: null, brakeSupplyCurrent: null, brakeSupplyPower: null,
   };
-}
-
-function loadConfig(id) {
-  const motor=id === "motor-supply";
-  const defaults={ ...DEFAULT_CONFIG, protocol:motor?"ru":"ssj", currentDecimals:motor?"2":"3",
-    maxVoltage:"24", maxCurrent:motor?String(MOTOR_SUPPLY_CURRENT_LIMIT):String(BRAKE_SUPPLY_CURRENT_LIMIT) };
-  try {
-    const saved=JSON.parse(localStorage.getItem(`motor-bench:${id}:config`) || "{}");
-    const next={ ...defaults, ...saved };
-    if (BROWSER_DIRECT) next.transport="serial";
-    if(motor && saved.protocol!=="ru") {
-      Object.assign(next,{protocol:"ru",baud:"9600",parity:"N",stopbits:"1",address:"1",
-        voltageDecimals:"2",currentDecimals:"2",measuredCurrentDecimals:"2",
-        ratedVoltage:"",ratedCurrent:"",ratingsVerified:false});
-    }
-    // SSJ keeps its independently confirmed current scaling.
-    if(id === "brake-supply") { next.protocol="ssj"; next.currentDecimals="3"; }
-    next.maxVoltage="24";
-    next.maxCurrent=id === "motor-supply"?String(MOTOR_SUPPLY_CURRENT_LIMIT):String(BRAKE_SUPPLY_CURRENT_LIMIT);
-    return next;
-  } catch {
-    return defaults;
-  }
-}
-
-function loadSensorConfig() {
-  try {
-    return { ...DEFAULT_SENSOR_CONFIG, ...JSON.parse(localStorage.getItem("motor-bench:torque-sensor:config") || "{}") };
-  } catch {
-    return { ...DEFAULT_SENSOR_CONFIG };
-  }
-}
-
-function numberText(value, decimals = 2) {
-  return Number.isFinite(value) ? value.toFixed(decimals) : "—";
-}
-
-const snapshotValues = supplyMeasurements;
-
-function Icon({ name, size = 20, ...props }) {
-  const paths = {
-    bench: (
-      <>
-        <rect x="3" y="3" width="7" height="7" rx="1.5" />
-        <rect x="14" y="3" width="7" height="7" rx="1.5" />
-        <rect x="3" y="14" width="7" height="7" rx="1.5" />
-        <rect x="14" y="14" width="7" height="7" rx="1.5" />
-      </>
-    ),
-    records: (
-      <>
-        <path d="M7 3h8l4 4v14H5V3h2Z" />
-        <path d="M14 3v5h5M8 12h8M8 16h6" />
-      </>
-    ),
-    settings: (
-      <>
-        <path d="M4 7h16M4 17h16" />
-        <circle cx="9" cy="7" r="3" />
-        <circle cx="15" cy="17" r="3" />
-      </>
-    ),
-    motor: (
-      <>
-        <rect x="5" y="6" width="14" height="12" rx="3" />
-        <path d="M1 10h4m14 2h4M8 3v3m8-3v3M8 18v3m8-3v3M9 10v4m3-4v4m3-4v4" />
-      </>
-    ),
-    sensor: (
-      <>
-        <path d="M2 12h5m10 0h5" />
-        <circle cx="12" cy="12" r="5" />
-        <path d="m9 15 6-6" />
-      </>
-    ),
-    power: (
-      <>
-        <path d="M12 2v9M6.5 5.5a9 9 0 1 0 11 0" />
-      </>
-    ),
-    flask: (
-      <>
-        <path d="M9 3h6m-5 0v6L4 19a1.4 1.4 0 0 0 1 2h14a1.4 1.4 0 0 0 1-2L14 9V3M7 15h10" />
-      </>
-    ),
-    play: <path d="m8 4 12 8-12 8Z" />,
-    pause: (
-      <>
-        <path d="M8 4v16M16 4v16" />
-      </>
-    ),
-    stop: <rect x="5" y="5" width="14" height="14" rx="2" />,
-    download: (
-      <>
-        <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
-      </>
-    ),
-    chevron: <path d="m8 10 4 4 4-4" />,
-    close: <path d="m6 6 12 12M6 18 18 6" />,
-    check: <path d="m5 12 4 4L19 6" />,
-    clock: (
-      <>
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3 2" />
-      </>
-    ),
-    info: (
-      <>
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 11v6M12 7v.5" />
-      </>
-    ),
-    pulse: <path d="M2 12h5l3-8 4 16 3-8h5" />,
-    plus: <path d="M12 5v14M5 12h14" />,
-    minus: <path d="M5 12h14" />,
-  };
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      {...props}
-    >
-      {paths[name] || paths.info}
-    </svg>
-  );
-}
-
-function PlotDrawing({
-  samples,
-  metric,
-  range,
-  paused,
-  empty,
-  onConnect,
-  emptyLabel,
-  metricLabel,
-  windowSeconds,
-  chartRef,
-}) {
-  const svgRef = useRef(null);
-  const [plotSize, setPlotSize] = useState({ width: 900, height: 220 });
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => {
-      setPlotSize({
-        width: Math.max(280, entry.contentRect.width),
-        height: Math.max(140, entry.contentRect.height),
-      });
-    });
-    observer.observe(svgRef.current);
-    return () => observer.disconnect();
-  }, []);
-  const meta = {
-    torque: {
-      label: "减速箱输出扭矩",
-      unit: "N·m",
-      color: "#3479df",
-      max: range,
-    },
-    speed: {
-      label: "输出转速", unit: "rpm", color: "#318978",
-      max: 10,
-    },
-    shaftPowerKw: {
-      label: "计算轴功率幅值", unit: "kW", color: "#ab7651",
-      max: 10,
-    },
-    current: {
-      label: "电机输出目标电流", unit: "A", color: "#d28131",
-      max: 10,
-    },
-  }[metric] ?? {...ELECTRICAL_METRICS[metric],max:1};
-
-  const { width, height } = plotSize;
-  const tickCount = width < 500 ? 3 : 6;
-  const left = 48,
-    right = 24,
-    top = 20,
-    bottom = 36;
-  const end = Math.max(windowSeconds, samples.at(-1)?.t || 0),
-    start = end - windowSeconds;
-  const { peak, plotted } = useMemo(() => {
-    if (ELECTRICAL_METRICS[metric]) {
-      const plotted = samples.filter(sample=>sample.t>=start);
-      const peak = plotted.reduce((max,sample)=>Number.isFinite(sample[metric])?Math.max(max,Math.abs(sample[metric])):max,0);
-      return {peak,plotted};
-    }
-    return plotColumns(samples,metric,start,windowSeconds,width-left-right);
-  }, [samples, metric, start, windowSeconds, width]);
-  meta.max = characteristicAxisMax(peak);
-  const minimum = metric === "torque" || ELECTRICAL_METRICS[metric]?.signed ? -meta.max : 0;
-  let path = "",
-    drawing = false;
-  for (const sample of plotted) {
-    const value = sample[metric];
-    if (!Number.isFinite(value)) {
-      drawing = false;
-      continue;
-    }
-    const x =
-      left + ((sample.t - start) / windowSeconds) * (width - left - right);
-    const y =
-      top +
-      (1 - Math.min(1, Math.max(0, (value - minimum) / (meta.max - minimum)))) *
-        (height - top - bottom);
-    path += `${drawing ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)} `;
-    drawing = true;
-  }
-  return (
-    <div className="plot-wrap" ref={chartRef}>
-      <svg
-        ref={svgRef}
-        className="plot"
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label={`${metricLabel || meta.label}实时采集曲线，单位${meta.unit}${paused ? "，视图已暂停" : ""}`}
-      >
-        {[0, 0.25, 0.5, 0.75, 1].map((v) => {
-          const y = top + v * (height - top - bottom);
-          return (
-            <g key={v}>
-              <line
-                x1={left}
-                y1={y}
-                x2={width - right}
-                y2={y}
-                stroke="#e7ecf2"
-                strokeDasharray="4 5"
-              />
-              <text x={left - 14} y={y + 4} textAnchor="end">
-                {Number((meta.max - v * (meta.max - minimum)).toFixed(1))}
-              </text>
-            </g>
-          );
-        })}
-        {Array.from({ length: tickCount + 1 }, (_, v) => v).map((v) => {
-          const x = left + (v / tickCount) * (width - left - right);
-          return (
-            <g key={v}>
-              <line
-                x1={x}
-                y1={top}
-                x2={x}
-                y2={height - bottom}
-                stroke="#f1f3f6"
-              />
-              <text x={x} y={height - 11} textAnchor="middle">
-                {windowSeconds < 10
-                  ? `${(start + (v / tickCount) * windowSeconds).toFixed(1)} s`
-                  : formatDuration(start + (v / tickCount) * windowSeconds)}
-              </text>
-            </g>
-          );
-        })}
-        <path
-          d={path}
-          fill="none"
-          stroke={meta.color}
-          strokeWidth="2.5"
-          strokeLinejoin="round"
-        />
-      </svg>
-      {empty && (
-        <div className="plot-empty">
-          <span>{emptyLabel||"等待读数"}</span>
-          {onConnect&&<button
-            className="button primary"
-            onClick={onConnect}
-          >
-            <Icon name="settings" size={16} />
-            {DESKTOP ? "设备设置" : "前往电源控制"}
-          </button>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const MemoPlotDrawing=React.memo(PlotDrawing);
-function PlotView(props) {
-  const [chartRef,visible]=useChartVisibility();
-  const drawn=useRef(props);
-  if(visible)drawn.current=props;
-  return <MemoPlotDrawing {...drawn.current} chartRef={chartRef}/>;
-}
-const Plot = React.memo(PlotView);
-
-type WorkbenchPort = {port: string; description: string; kind?: string; canInterface?: string | null};
-
-interface SupplyPanelProps {
-  supply: typeof SUPPLIES[number]; device: WorkbenchDevice; config: ReturnType<typeof loadConfig>;
-  setConfig: (config: ReturnType<typeof loadConfig>) => void;
-  point: ReturnType<typeof supplyPoint>; setPoint: (point: ReturnType<typeof supplyPoint>) => void;
-  ports: WorkbenchPort[]; bridgeReady: boolean; busy: boolean; outputError?: string;
-  onAuthorizePort: (id: string) => void;
-  onRefreshPorts: () => void; onConnect: (id: string) => void; onDisconnect: (id: string) => void;
-  onRead: (id: string) => void; onSet: (id: string) => void; onOutput: (id: string, on: boolean) => void;
-  onLimits: (id: string) => void; token: React.RefObject<string>;
-  onDeviceState: (device: WorkbenchDevice) => void; onEvent: (message: string) => void;
-}
-const SupplyPanel = React.memo(function SupplyPanel({
-  supply, device, config, setConfig, point, setPoint, ports, bridgeReady,
-  busy, outputError, onRefreshPorts, onAuthorizePort, onConnect, onDisconnect, onRead, onSet, onOutput, onLimits, token, onDeviceState, onEvent,
-}: SupplyPanelProps) {
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      const saved = localStorage.getItem(`motor-bench:${supply.id}:collapsed`);
-      return saved === null ? Boolean(window.inntorqueDesktop) : saved === "true";
-    }
-    catch { return false; }
-  });
-  const values = snapshotValues(device);
-  const ru = config.protocol === "ru";
-  const motorSupply = supply.id === 'motor-supply';
-  const settings = device?.snapshot?.settings;
-  const validPoint = [point.voltage, point.current].every((value) => value.trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0);
-  const under = (value, cap) => cap == null || cap === "" || Number(value) <= Number(cap);
-  const withinLimits = under(point.voltage,config.ratedVoltage) && under(point.current,config.ratedCurrent) &&
-    under(point.voltage,config.maxVoltage) && under(point.current,config.maxCurrent) && (motorSupply || Number(point.current)<=BRAKE_SUPPLY_CURRENT_LIMIT);
-  const registerSafe = Number(point.voltage) * 10 ** Number(config.voltageDecimals) <= 65535 &&
-    Number(point.current) * 10 ** Number(config.currentDecimals) <= 65535;
-  const outputOn = Boolean(device?.snapshot?.status & 0x80);
-  const mayBeOn=outputOn||device?.outputUncertain||(!device?.connected&&Boolean(device?.config?.device));
-  const locked = device?.connected || busy;
-  const serialSelected = BROWSER_DIRECT ? ports.some((port) => port.port === config.device) : Boolean(config.device);
-  const patchConfig = (patch) => setConfig({ ...config, ...patch });
-  const patchPoint = (patch) => setPoint({ ...point, ...patch });
-  const voltageScale = 10 ** Number(config.voltageDecimals || 0);
-  const currentScale = 10 ** Number(config.currentDecimals || 0);
-  const brakeApplied = device?.connected && settings?.[1] === 24*voltageScale && settings?.[2] === Math.round(Number(point.current)*currentScale);
-  const outputControls = <div className="hw-output-controls">
-          {!motorSupply && <label className="hw-current-field">制动电流 A<input aria-label="制动电源目标电流 A" type="number" min="0" max={BRAKE_SUPPLY_CURRENT_LIMIT} step="any" value={point.current} disabled={!device?.connected || busy} onChange={(e) => patchPoint({ current: e.target.value })} /></label>}
-          {!withinLimits && <p className="hw-inline-error">设定值超过电源额定范围或工作台最大限幅。</p>}
-          {device?.snapshot?.protection && <p className="hw-readback">设备保护读回：OVP {device.snapshot.protection.voltage} V（{device.snapshot.protection.ovpEnabled ? "已启用" : "未启用"}） / OCP {device.snapshot.protection.current} A（{device.snapshot.protection.ocpEnabled ? "已启用" : "未启用"}）</p>}
-          {device?.snapshot?.ruStatus && <p className="hw-readback">{device.snapshot.ruStatus.cc ? "恒流 CC" : device.snapshot.ruStatus.cv ? "恒压 CV" : "CC/CV 未激活"} · OVP {device.snapshot.ruStatus.ovp ? "触发" : "未触发"} · OCP {device.snapshot.ruStatus.ocp ? "触发" : "未触发"} · OTP {device.snapshot.ruStatus.otp ? "触发" : "未触发"}</p>}
-          {outputError && <p className="hw-inline-error" role="alert">{outputError}</p>}
-          <div className="hw-output-actions">
-            {!motorSupply && <button className="button" disabled={!device?.connected || busy || !validPoint || !withinLimits || !registerSafe} onClick={() => onSet(supply.id)}>设置制动电流</button>}
-            <button className={`button ${mayBeOn?'danger':'primary'}`} disabled={!mayBeOn&&(!device?.connected || busy || !validPoint || !withinLimits || !registerSafe || (!motorSupply && !brakeApplied))} onClick={() => onOutput(supply.id, !mayBeOn)}>{mayBeOn?`关闭${supply.title}`:`开启${supply.title}`}</button>
-          </div>
-          <p className="hw-safety-note">{motorSupply?`电源在面板固定设为 24 V / ${MOTOR_SUPPLY_PRESET_CURRENT_A} A；开启时只核验预设并切换输出，不重写 V/A。电机 Iq 在电机控制区设置。`:'先设置目标电流，再开启。恒流时电源随负载调节实际电压，最高 24 V；实际 CC/CV 以设备反馈为准。'}断开通信不会关闭电源输出。</p>
-  </div>;
-
-  useEffect(() => {
-    try { localStorage.setItem(`motor-bench:${supply.id}:collapsed`, String(collapsed)); }
-    catch { /* storage is optional */ }
-  }, [collapsed, supply.id]);
-
-  return (
-    <section className={`hw-supply-card hw-compact-supply ${motorSupply ? 'is-motor-supply' : ''}`} aria-label={`${supply.title}控制`}>
-      <div className="hw-supply-summary">
-      <header className="hw-supply-head">
-        <span className="hw-device-icon"><Icon name={supply.icon} size={21} /></span>
-        <div className="hw-supply-title"><h2>{supply.title}</h2><p>{supply.role} · {ru ? "万瑞达 RU-36-6060" : "SSJ"} · Modbus RTU</p></div>
-        <span className={`hw-status ${device?.connected ? "is-connected" : ""}`}><i />{device?.connected ? "已连接" : "未连接"}</span>
-        <button
-          type="button"
-          className="hw-collapse-toggle"
-          aria-label={`${collapsed ? "展开" : "收起"}${supply.title}控制`}
-          aria-expanded={!collapsed}
-          aria-controls={`${supply.id}-controls`}
-          title={collapsed ? "展开控制区" : "收起控制区"}
-          onClick={() => setCollapsed((current) => !current)}
-        >
-          {collapsed ? "展开" : "收起"}<span aria-hidden="true">{collapsed ? "⌄" : "⌃"}</span>
-        </button>
-      </header>
-      <div className="hw-supply-readings" aria-label={`${supply.title}实时读数`}>
-        <div><span>实际电压</span><strong>{values ? numberText(values.voltage, values.voltageDecimals) : "—"}<small>V</small></strong></div>
-        <div><span>实际电流</span><strong>{values ? numberText(values.current, values.currentDecimals) : "—"}<small>A</small></strong></div>
-        <div><span>{device?.snapshot?.powerCalculated ? "功率（V×A）" : "实际功率"}</span><strong>{values ? numberText(values.power, 0) : "—"}<small>W</small></strong></div>
-        <div><span>设备输出</span><strong className={outputOn ? "hw-output-on" : ""}>{values ? values.output : "状态未知"}</strong></div>
-      </div>
-      </div>
-      <div className="hw-supply-body" id={`${supply.id}-controls`} hidden={collapsed}>
-        {device?.error && <div className="hw-inline-error" role="alert">{device.error}</div>}
-        {!bridgeReady && <div className="hw-inline-error">{BROWSER_DIRECT ? "浏览器设备执行器未就绪，请刷新网页查看初始化状态。" : <>本机通信桥未运行，请先启动 <code>npm run hardware</code>。</>}</div>}
-        <details className="hw-connection-config" open={!device?.connected}>
-          <summary>独立通信参数</summary>
-          <div className="hw-form-grid">
-            {motorSupply && <label>电源型号 / 协议<span>万瑞达 RU-36-6060 / RU 系列 · Modbus RTU</span></label>}
-            <label>传输方式<select value={config.transport} disabled={locked} onChange={(e) => patchConfig({ transport: e.target.value })}><option value="serial">{ru ? "串口 RS485 / RS232" : "串口 RS485"}</option>{!BROWSER_DIRECT && <option value="tcp">网口 RTU 透明透传</option>}</select></label>
-            {config.transport === "serial" ? <>
-              <label>串口<select value={serialSelected ? config.device : ""} disabled={locked} onChange={(e) => patchConfig({ device: e.target.value })}><option value="">选择串口</option>{ports.map((port) => <option key={port.port} value={port.port}>{BROWSER_DIRECT ? port.description : `${port.port} · ${port.description}`}</option>)}</select></label>
-              <label>波特率<select value={config.baud} disabled={locked} onChange={(e) => patchConfig({ baud: e.target.value })}>{(ru ? [9600,1200,2400,4800,14400,19200,38400,43000,57600,76800,115200,128000] : [9600,19200,38400,115200,4800,2400,1200,57600]).map((baud) => <option key={baud} value={baud}>{baud}</option>)}</select></label>
-              <label>校验<select value={config.parity} disabled={locked || ru} onChange={(e) => patchConfig({ parity: e.target.value })}><option value="N">无校验 N</option><option value="E">偶校验 E</option><option value="O">奇校验 O</option></select></label>
-              <label>停止位<select value={config.stopbits} disabled={locked || ru} onChange={(e) => patchConfig({ stopbits: e.target.value })}><option value="1">1</option><option value="2">2</option></select></label>
-            </> : <>
-              <label>网关地址<input value={config.host} disabled={locked} placeholder="例如 192.168.1.20" onChange={(e) => patchConfig({ host: e.target.value })} /></label>
-              <label>网关 TCP 端口<input type="number" min="1" max="65535" value={config.tcpPort} disabled={locked} onChange={(e) => patchConfig({ tcpPort: e.target.value })} /></label>
-            </>}
-            <label>Modbus 地址<input type="number" min="1" max={ru ? "255" : "247"} step="1" value={config.address} disabled={locked} onChange={(e) => patchConfig({ address: e.target.value })} /></label>
-            <label>电压小数位{ru && "（自动读取）"}<select value={config.voltageDecimals} disabled={locked || ru} onChange={(e) => patchConfig({ voltageDecimals: e.target.value })}>{[0, 1, 2, 3, 4].map((value) => <option key={value}>{value}</option>)}</select></label>
-            <label>电流小数位{ru && "（自动读取）"}<select value={config.currentDecimals} disabled={locked || ru} onChange={(e) => patchConfig({ currentDecimals: e.target.value })}>{[0, 1, 2, 3, 4].map((value) => <option key={value}>{value}</option>)}</select></label>
-            <label>额定电压上限 V{ru ? "（自动读取）" : "（可选）"}<input type="number" min="0" step="any" value={config.ratedVoltage} disabled={locked || ru} onChange={(e) => patchConfig({ ratedVoltage: e.target.value })} /></label>
-            <label>额定电流上限 A{ru ? "（自动读取）" : "（可选）"}<input type="number" min="0" step="any" value={config.ratedCurrent} disabled={locked || ru} onChange={(e) => patchConfig({ ratedCurrent: e.target.value })} /></label>
-          </div>
-          <div className="hw-connection-actions">
-            {!device?.connected ? <>
-              <button className="button primary" disabled={!bridgeReady || busy || (config.transport === "serial" ? !serialSelected : !config.host || !config.tcpPort)} onClick={() => onConnect(supply.id)}>{busy ? "正在验证设备…" : "连接并验证"}</button>
-              {config.transport === "serial" && (BROWSER_DIRECT && !DESKTOP
-                ? <button className="button" disabled={!bridgeReady || busy} onClick={() => onAuthorizePort(supply.id)}>授权并绑定{supply.title}</button>
-                : <button className="button" disabled={!bridgeReady || busy} onClick={onRefreshPorts}>刷新串口</button>)}
-            </> : <>
-              <button className="button" disabled={busy} onClick={() => onRead(supply.id)}>立即读取</button>
-              <button className="button" disabled={busy || outputOn} title={outputOn ? "先关闭电源输出，再断开通讯" : "断开通讯不会改变电源输出状态"} onClick={() => onDisconnect(supply.id)}>断开通讯</button>
-            </>}
-            <span className="hw-confirmation">只有设备返回有效 CRC 和寄存器读数后才显示已连接。</span>
-          </div>
-        </details>
-        <div className="hw-setpoint-section">
-          <div className="hw-supply-meta">
-          <div className="hw-section-title"><strong>电源输出控制</strong><span>设置值按设备读回确认</span></div>
-          <p className="hw-readback">{motorSupply?`面板预设 24 V · 电源限流 ${MOTOR_SUPPLY_PRESET_CURRENT_A} A · 开启不改写预设`:'默认恒流 CC 控制 · 电压上限 24 V · 目标电流 0–2.3 A'}</p>
-          {!motorSupply && <p className={supplyOperatingMode(device)==='cv'?'hw-inline-error':'hw-readback'} aria-live="polite">{brakeModeText(device)}</p>}
-          {settings && device?.connected && <p className="hw-readback">当前设定读回：{(settings[1] / voltageScale).toFixed(Number(config.voltageDecimals))} V / {(settings[2] / currentScale).toFixed(Number(config.currentDecimals))} A</p>}
-          </div>
-          {motorSupply ? outputControls : <BrakeCurrentPanel token={token} onState={onDeviceState} onEvent={onEvent}>
-            {outputControls}
-          </BrakeCurrentPanel>}
-        </div>
-      </div>
-    </section>
-  );
-});
-
-function SensorPanel({ displayRate, device, config, setConfig, ports, bridgeReady, busy, onRefreshPorts, onAuthorizePort, onConnect, onDisconnect, onRead }) {
-  const snapshot = device?.connected ? device.snapshot : null;
-  const sensorPorts = ports.filter((port) => !/can|slcan/i.test(`${port.port} ${port.description || ""}`));
-  const serialSelected = sensorPorts.some((port) => port.port === config.device);
-  const locked = Boolean(device?.connected || busy);
-  const patchConfig = (patch) => setConfig({ ...config, ...patch });
-
-  return (
-    <section className="hw-supply-card hw-sensor-panel" aria-label="动态扭矩传感器连接">
-      <details className="hw-sensor-details" open={!window.inntorqueDesktop && !device?.connected}>
-      <summary className="hw-supply-head">
-        <span className="hw-device-icon"><Icon name="sensor" size={21} /></span>
-        <div className="hw-supply-title"><h2>动态扭矩传感器</h2><p>{config.protocol === "hex6" ? "HEX 6 字节" : config.protocol === "hex8" ? "HEX 8 字节" : "Modbus RTU"} · RS485 · 只读采集</p></div>
-        <span className={`hw-status ${device?.connected ? "is-connected" : ""}`}><i />{device?.connected ? "已连接" : "未连接"}</span>
-        <span className="hw-sensor-toggle" aria-hidden="true" />
-      </summary>
-      <div className="hw-sensor-details-body">
-      <p className="hw-readback">通信校验：{snapshot ? "CRC 有效" : "未验证"}</p>
-      {snapshot?.framesReceived != null && <p className="hw-readback">目标接收 1000 次/秒 · 实际接收 {snapshot.frameRateHz} 次/秒 · 累计 {snapshot.framesReceived} 帧 · 重同步跳过 {snapshot.resyncBytes} 字节<br />后台逐帧采集，网页与曲线同步显示 {displayRate} 次/秒（上限 30）；高速缓存保留最近 60000 帧。<a className="button small" href="/api/sensors/torque-sensor/capture.csv" download>导出高速原始数据</a></p>}
-      <details className="hw-connection-config" open={!device?.connected}>
-        <summary>独立 RS485 参数</summary>
-        <div className="hw-form-grid">
-          <label>接收协议<select value={config.protocol || "modbus"} disabled={locked} onChange={(e) => patchConfig({ protocol: e.target.value, baud: e.target.value === "modbus" ? "19200" : "115200", stopbits: e.target.value === "modbus" ? "2" : "1" })}><option value="hex6">HEX 6 字节主动接收（模式 0）</option><option value="hex8">HEX 8 字节主动接收（模式 3）</option><option value="modbus">Modbus RTU 只读查询（模式 1）</option></select></label>
-
-          <label>USB-RS485 串口<select value={serialSelected ? config.device : ""} disabled={locked} onChange={(e) => patchConfig({ device: e.target.value })}><option value="">选择传感器串口</option>{sensorPorts.map((port) => <option key={port.port} value={port.port}>{BROWSER_DIRECT ? port.description : `${port.port} · ${port.description}`}</option>)}</select></label>
-          <label>波特率<select value={config.baud} disabled={locked} onChange={(e) => patchConfig({ baud: e.target.value })}>{(config.protocol === "modbus" ? [19200, 14400, 9600, 4800, 2400, 1200] : [115200, 57600, 38400, 19200, 14400, 9600]).map((baud) => <option key={baud} value={baud}>{baud}</option>)}</select></label>
-          {config.protocol === "modbus" && <label>Modbus 地址<input type="number" min="1" max="120" step="1" value={config.address} disabled={locked} onChange={(e) => patchConfig({ address: e.target.value })} /></label>}
-          <label>停止位<select value={config.stopbits} disabled={locked} onChange={(e) => patchConfig({ stopbits: e.target.value })}><option value="2">2（Modbus 说明默认）</option><option value="1">1（参数表默认）</option></select></label>
-          {config.protocol !== "modbus" && <><label>扭矩小数位（与设备一致）<input type="number" min="0" max="4" value={config.torqueDecimals} disabled={locked} onChange={(e) => patchConfig({ torqueDecimals: e.target.value })} /></label><label>转速小数位（与设备一致）<input type="number" min="0" max="3" value={config.speedDecimals} disabled={locked} onChange={(e) => patchConfig({ speedDecimals: e.target.value })} /></label></>}
-        </div>
-        <p className="hw-readback">串口格式为 8N（8 数据位、无校验）；手册奇偶校验记法有歧义，当前不自动猜测。</p>
-        <div className="hw-connection-actions">
-          {!device?.connected ? <>
-            <button className="button primary" disabled={!bridgeReady || busy || !serialSelected} onClick={onConnect}>{busy ? "正在只读验证…" : "连接并验证"}</button>
-            {BROWSER_DIRECT && !DESKTOP
-              ? <button className="button" disabled={!bridgeReady || busy} onClick={() => onAuthorizePort('torque-sensor')}>授权并绑定扭矩传感器</button>
-              : <button className="button" disabled={!bridgeReady || busy} onClick={onRefreshPorts}>刷新串口</button>}
-          </> : <>
-            <button className="button" disabled={busy} onClick={onRead}>立即读取</button>
-            <button className="button" disabled={busy} onClick={onDisconnect}>断开通讯</button>
-          </>}
-          <span className="hw-confirmation">{config.protocol === "modbus" ? "只读查询模式、停止位、小数位和测量值。" : "只接收主动上传；需设备面板设好模式与波特率，连续 CRC 帧验证后连接。"}不会清零或改写传感器参数。</span>
-        </div>
-      </details>
-      </div>
-      </details>
-      {device?.error && <div className="hw-inline-error" role="alert">{device.error}</div>}
-      {!bridgeReady && <div className="hw-inline-error">{BROWSER_DIRECT ? "浏览器设备执行器未就绪，请刷新网页查看初始化状态。" : <>本机通信桥未运行，请先启动 <code>npm run hardware</code>。</>}</div>}
-    </section>
-  );
-}
-
-function Settings({ onClose, state, devices, bridgeReady, stopAll }) {
-  const dialog = useRef(null);
-  useEffect(() => {
-    dialog.current.showModal();
-  }, []);
-  return (
-    <dialog ref={dialog} className="settings-dialog" onCancel={onClose}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
-      aria-labelledby="settings-title">
-      <div className="dialog-head">
-        <div><div className="eyebrow">DEVICE SETUP</div><h2 id="settings-title">设备与连接</h2></div>
-        <button className="icon-button" aria-label="关闭设备设置" onClick={onClose}><Icon name="close" /></button>
-      </div>
-      <div className="dialog-body">
-        <div className="notice">
-          <Icon name="info" />
-          <div><strong>{BROWSER_DIRECT ? (bridgeReady ? "浏览器设备执行器已就绪" : "浏览器设备执行器未就绪") : (bridgeReady ? "本机设备通信桥已启动" : "本机设备通信桥未启动")}</strong>
-            <p>电机、电源和传感器连接状态只由设备真实协议回复确认。未接入的接口保持未连接，读数留空，不生成模拟数据。</p>
-          </div>
-        </div>
-        {CHANNELS.map((channel) => {
-          const connected = Boolean(state[channel.key]);
-          const deviceId = channel.key === "motorSupplyConnected" ? "motor-supply" : channel.key === "supplyConnected" ? "brake-supply" : channel.key === "sensorConnected" ? "torque-sensor" : "current-motor";
-          const snapshot = deviceId ? devices[deviceId]?.snapshot : null;
-          return <section className="device-setup" key={channel.key}>
-            <div className="setup-title">
-              <span className="device-icon"><Icon name={channel.icon} /></span>
-              <div><h3>{channel.name}</h3><p>{channel.detail}</p></div>
-              <span className={`connection-status ${connected ? "" : "disconnected"}`}><i />{connected ? "已连接" : "未连接"}</span>
-            </div>
-            <dl>
-              {deviceId === "torque-sensor" ? <>
-                <div><dt>连接方式</dt><dd>独立 USB-RS485 · {snapshot?.config?.protocol === "hex6" ? "HEX 6 字节主动接收" : snapshot?.config?.protocol === "hex8" ? "HEX 8 字节主动接收" : "Modbus RTU"}</dd></div>
-                <div><dt>实际扭矩 / 转速</dt><dd>{connected && snapshot ? `${numberText(snapshot.torque, snapshot.torqueDecimals)} N·m / ${numberText(snapshot.speed, snapshot.speedDecimals)} rpm` : "—"}</dd></div>
-                <div><dt>读数验证</dt><dd>{connected ? snapshot?.framesReceived != null ? "连续 HEX 帧 CRC 已验证" : "CRC、通信模式、停止位和缩放已验证" : "未完成握手"}</dd></div>
-                <div><dt>写入操作</dt><dd>只读；未执行清零或参数修改</dd></div>
-              </> : deviceId === "current-motor" ? <>
-                <div><dt>接口</dt><dd>MBP/1 CAN · Iq 电流环</dd></div>
-                <div><dt>固件版本</dt><dd>{snapshot?.version || "—"}</dd></div>
-                <div><dt>电流上限</dt><dd>{snapshot?.limitA ?? "—"} A</dd></div>
-                <div><dt>设备输出</dt><dd>{connected ? snapshot?.motor?.output_on ? "输出开启" : "输出关闭" : "状态未知"}</dd></div>
-              </> : deviceId ? <>
-                <div><dt>连接方式</dt><dd>{BROWSER_DIRECT ? "Web Serial · Modbus RTU 串口" : "Modbus RTU 串口 / RTU 透明 TCP"}</dd></div>
-                <div><dt>设备输出</dt><dd>{connected && Number.isFinite(snapshot?.status) ? (snapshot.status & 0x80 ? "输出开启" : "输出关闭") : "状态未知"}</dd></div>
-                <div><dt>实际电压 / 电流</dt><dd>{connected && snapshot?.measured ? `${numberText(snapshotValues(devices[deviceId])?.voltage, snapshotValues(devices[deviceId])?.voltageDecimals)} V / ${numberText(snapshotValues(devices[deviceId])?.current, snapshotValues(devices[deviceId])?.currentDecimals)} A` : "—"}</dd></div>
-                <div><dt>寄存器应答</dt><dd>{connected ? "有效 CRC 与读回已验证" : "未完成握手"}</dd></div>
-              </> : channel.key === "motorConnected" ? <>
-                <div><dt>接口</dt><dd>CAN 电机控制器</dd></div><div><dt>状态</dt><dd>CAN 协议与控制报文尚未接入</dd></div>
-              </> : <>
-                <div><dt>接口</dt><dd>CAN 电机控制器</dd></div><div><dt>状态</dt><dd>CAN 协议与控制报文尚未接入</dd></div>
-              </>}
-            </dl>
-          </section>;
-        })}
-        <div className="demo-note"><strong>测功链路</strong><p>电机 → 减速箱 → 动态扭矩传感器 → 磁粉制动器。扭矩、转速和计算轴功率来自传感器有效读数；电机仅接入 Iq 电流环与步进控制，连接不会自动开启输出。</p></div>
-        <div className="demo-note"><strong>双电源</strong><p>电机电源与制动电源分别配置独立通信通道。断开通信不会改变设备输出状态，输出开关须以设备状态读回为准。</p></div>
-      </div>
-      <div className="dialog-foot">
-        <button className="button stop-all" onClick={stopAll} disabled={!bridgeReady}>关闭制动电源输出</button>
-        <button className="button primary" onClick={onClose}>完成</button>
-      </div>
-    </dialog>
-  );
 }
 
 export default function App() {
@@ -650,9 +55,10 @@ export default function App() {
   const [electricalSamples,setElectricalSamples] = useState([]);
   const [frozenElectrical,setFrozenElectrical] = useState(null);
   const [view, setView] = useState("bench");
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<boolean | string>(false);
+  const subjectButton = useRef<HTMLButtonElement>(null);
+  const controlDraft = useControlDraft();
+  const testDrafts = useTestDrafts();
   const [desktopPane, setDesktopPane] = useState("chart");
   const [controlsVisible, setControlsVisible] = useState(false);
   const [metric, setMetric] = useState("torque");
@@ -674,6 +80,8 @@ export default function App() {
   const [previewRecord, setActiveRecord] = useState(null);
   const [backendSession, setBackendSession] = useState(null);
   const [fullHistory, setFullHistory] = useState([]);
+  const [search, setSearch] = useState("");
+  const historyDetail = useRef<HTMLElement>(null);
   const [recordBusy, setRecordBusy] = useState(false);
   const [recordServiceOnline, setRecordServiceOnline] = useState(false);
   const recordBusyRef = useRef(false);
@@ -688,11 +96,8 @@ export default function App() {
   const [bridgeReady, setBridgeReady] = useState(false);
   const [motorSupplyOutputError, setMotorSupplyOutputError] = useState("");
   const motorSupplyOutputRecovery = useRef<{on: boolean; after: number} | null>(null);
-  const deviceFeedRevision = useRef(0);
   const [ports, setPorts] = useState<WorkbenchPort[]>([]);
-  const rs485Ports = useMemo(() => BROWSER_DIRECT
-    ? ports.filter((port) => port.kind === 'serial' && !port.canInterface)
-    : ports, [ports]);
+  const rs485Ports = useMemo(() => ports.filter((port) => port.kind === 'serial' && !port.canInterface), [ports]);
   const [connectingAll, setConnectingAll] = useState(false);
   const [disconnectingAll, setDisconnectingAll] = useState(false);
   const [motorConnectionAction, setMotorConnectionAction] = useState<"connect" | "disconnect" | null>(null);
@@ -740,19 +145,20 @@ export default function App() {
   configsRef.current = configs;
 
   useEffect(()=>{
-    let alive=true, inFlight=false, lastHistory=0;
+    let alive=true, inFlight=false, needHistory=true;
     async function pollRecording() {
       if(inFlight)return;
       inFlight=true;
       try {
-        const history=Date.now()-lastHistory>=5000;
+        const history=needHistory;
         const result=await fetchJson(`/api/recordings/status?history=${history?1:0}`,{cache:'no-store',signal:AbortSignal.timeout(3000)});
         if(!alive || recordBusyRef.current)return;
         const known=backendSessionRef.current;
         let current=result.current;
         if(known && current && (current.startedAt<known.startedAt || (current.id===known.id && known.finishedAt && current.running)))return;
         if(!current && known)current=(result.records || []).find(row=>row.id===known.id) || known;
-        if(history){lastHistory=Date.now();setFullHistory(result.records || []);}
+        if(history){needHistory=false;setFullHistory(result.records || []);}
+        else if(current && (current.id!==known?.id || current.running!==known?.running)) needHistory=true;
         backendSessionRef.current=current;setBackendSession(current);setRecordServiceOnline(true);
         if(current && !current.running && recording.current?.fullRecordId===current.id)
           void finishRef.current(current.reason || '后台记录已结束');
@@ -761,7 +167,7 @@ export default function App() {
     }
     void pollRecording();const timer=setInterval(pollRecording,1000);
     return()=>{alive=false;clearInterval(timer);};
-  },[]);
+  },[view]);
 
   const addEvent = (text) => {
     const at = new Date();
@@ -812,7 +218,7 @@ export default function App() {
       brakeSupplyCurrent: brakeValues?.current ?? null,
       brakeSupplyPower: brakeValues?.power ?? null,
       brakeSupplyReceivedAt: brake?.snapshot?.receivedAt ?? null,
-      targetSpeed: null,
+      targetSpeed: deviceSet["current-motor"]?.snapshot?.control?.target?.targetRpm ?? null,
       targetCurrent: Number.isFinite(engine.current.targetCurrent) ? engine.current.targetCurrent : null,
       motorEnabled: deviceSet["current-motor"]?.connected ? deviceSet["current-motor"].snapshot?.motor?.output_on ?? null : null,
       loadEnabled: brakeValues ? Boolean(brakeValues.status & 0x80) : null,
@@ -917,7 +323,7 @@ export default function App() {
         const result=await fetchJson('/api/recordings/stop',{method:'POST',headers:{'Content-Type':'application/json','X-MotorBench-Token':token.current},
           body:JSON.stringify({id:record?.fullRecordId || session.id}),signal:AbortSignal.timeout(10000)});
         backendSessionRef.current=result.current;setBackendSession(result.current);
-        setFullHistory(previous=>[result.current,...previous.filter(row=>row.id!==result.current.id)]);
+        setFullHistory(previous=>[result.current,...previous.filter(row=>row.id!==result.current.id)].slice(0,200));
       }
       if(!record){setActiveRecord(null);setToast('完整参数记录已保存，可导出 CSV / JSONL 和报告');return;}
     addEvent(`${message} · 完整时间序列已落盘；${record.samples.length} 个网页预览点`);
@@ -962,10 +368,10 @@ export default function App() {
     try {
       const result = await fetchJson("/api/ports");
       setPorts(result.ports || []);
-      if (showToast) setToast(result.ports?.length ? `发现 ${result.ports.length} 个串口` : (DESKTOP ? "未发现设备接口，请检查 USB 连接" : BROWSER_DIRECT ? "请先点击顶部授权串口，再选择设备" : "未发现串口；也可配置 RTU 透明 TCP 网关"));
+      if (showToast) setToast(result.ports?.length ? `发现 ${result.ports.length} 个串口` : (DESKTOP ? "未发现设备接口，请检查 USB 连接" : "请先点击顶部授权串口，再选择设备"));
     } catch {
       setPorts([]);
-      if (showToast) setToast(DESKTOP ? "无法读取设备列表，请检查设备连接与系统权限" : BROWSER_DIRECT ? "无法读取串口，请检查浏览器授权与初始化状态" : "无法读取串口列表，请确认本机通信桥已启动");
+      if (showToast) setToast(DESKTOP ? "无法读取设备列表，请检查设备连接与系统权限" : "无法读取串口，请检查浏览器授权与初始化状态");
     }
   }
 
@@ -1081,7 +487,6 @@ export default function App() {
       ratedCurrent: serverConfig.ratedCurrent ?? "",
       maxVoltage: serverConfig.maxVoltage == null ? "" : String(serverConfig.maxVoltage),
       maxCurrent: serverConfig.maxCurrent == null ? "" : String(serverConfig.maxCurrent),
-      tcpPort: serverConfig.tcpPort ? String(serverConfig.tcpPort) : "",
     };
   }
 
@@ -1096,66 +501,35 @@ export default function App() {
   }, [sensorConfig]);
 
   useEffect(() => {
-    let active = true, syncing = false;
-    async function syncHardware() {
-      if (syncing) return;
-      const revision = deviceFeedRevision.current;
-      syncing = true;
-      try {
-        const health = await fetchJson("/api/health", {signal: AbortSignal.timeout(3000)});
-        if (!active || revision !== deviceFeedRevision.current || health.app !== "motor-test-bench-hardware") return;
-        token.current = health.token || "";
-        setBridgeReady(true);
-        for (const supply of SUPPLIES) {
-          const status = health.channels?.[supply.id] || { connected: false };
-          const wasConnected = devicesRef.current[supply.id]?.connected;
-          updateDevice(supply.id, status);
-          if (status.connected && status.snapshot) {
-            const serverConfig = status.config || status.snapshot.config;
-            if (serverConfig) setConfigs((previous) => ({ ...previous, [supply.id]: serverConfigToForm(serverConfig, previous[supply.id]) }));
-            const values = status.snapshot.settings;
-            if (values) {
-              const config = serverConfig || configsRef.current[supply.id];
-              setSetpoints((previous) => ({
-                ...previous,
-                [supply.id]: supplyReadbackPoint(supply.id, previous[supply.id], values, config),
-              }));
-            }
-          }
-          if (status.connected && !wasConnected) void readSupply(supply.id, true);
-        }
-        const sensorStatus = health.channels?.["torque-sensor"] || { connected: false };
-        updateDevice("current-motor", health.channels?.["current-motor"] || { connected: false });
-        const sensorWasConnected = devicesRef.current["torque-sensor"]?.connected;
-        updateDevice("torque-sensor", sensorStatus);
-        if (sensorStatus.config) setSensorConfig({
-          ...DEFAULT_SENSOR_CONFIG,
-          ...sensorStatus.config,
-          protocol: ["hex6", "hex8"].includes(sensorStatus.config.protocol) ? sensorStatus.config.protocol : "modbus",
-          baud: String(sensorStatus.config.baud || 19200),
-          address: String(sensorStatus.config.address || 1),
-          stopbits: String(sensorStatus.config.stopbits ?? 2),
-        });
-        if (sensorStatus.connected && !sensorWasConnected) void runTorqueSensorAction("read", { quiet: true });
-      } catch {
-        if (!active || revision !== deviceFeedRevision.current) return;
-        token.current = "";
-        setBridgeReady(false);
-        for (const supply of SUPPLIES) updateDevice(supply.id, { connected: false });
-        updateDevice("torque-sensor", { connected: false });
-        updateDevice("current-motor", { connected: false });
-      } finally { syncing = false; }
+    let active=true;
+    function syncConfig(id:string,device:WorkbenchDevice) {
+      const config=device.config || device.snapshot?.config;
+      if (!config || !device.connected) return;
+      if (id==='torque-sensor') {
+        setSensorConfig({...DEFAULT_SENSOR_CONFIG,...config,baud:String(config.baud),address:String(config.address),stopbits:String(config.stopbits)});
+      } else if (id.endsWith('-supply')) {
+        setConfigs(previous=>({...previous,[id]:serverConfigToForm(config,previous[id])}));
+        const values=device.snapshot?.settings;
+        if (values) setSetpoints(previous=>({...previous,[id]:supplyReadbackPoint(id,previous[id],values,config)}));
+      }
     }
+    const unsubscribeReadings=subscribeReadings(device=>{
+      if(!devicesRef.current['torque-sensor']?.connected)syncConfig('torque-sensor',device);
+      updateDevice('torque-sensor',device,{capture:true});
+    });
     let electricalStamp = '';
     const unsubscribeDevices = subscribeDevices(packet => {
-      deviceFeedRevision.current++;
       const online = packet.streamOnline !== false;
       const health = packet.routes?.['/api/health'];
       if (health?.token) token.current = health.token;
       setBridgeReady(online);
       for (const channel of CHANNELS) {
         const device = packet.devices?.[channel.id];
-        if (device) updateDevice(channel.id, online ? device : {...device,connected:false,error:'设备状态流已中断，等待恢复'});
+        if (!device) continue;
+        const old=devicesRef.current[channel.id];
+        if (online && !old?.connected) syncConfig(channel.id,device);
+        const capture=channel.id.endsWith('-supply') && !packet.devices['torque-sensor']?.connected && device.snapshot?.receivedAt!==old?.snapshot?.receivedAt;
+        updateDevice(channel.id, online ? device : {...device,connected:false,error:'设备状态流已中断，等待恢复'},{capture});
       }
       const drive=devicesRef.current['current-motor'];
       const reading=motorElectricalSample(drive);
@@ -1169,14 +543,7 @@ export default function App() {
       const connection = packet.routes?.['/api/connections/status'];
       if (connection) setConnectionReport(connection.report || []);
     });
-    void syncHardware();
     void refreshPorts(false);
-    const timer = window.setInterval(() => {
-      void syncHardware();
-      const run = devicesRef.current['current-motor']?.run;
-      if (!(run?.running && run?.acquisitionManaged))
-        for (const supply of SUPPLIES) if (devicesRef.current[supply.id]?.connected) void readSupply(supply.id, true);
-    }, 1500);
     let frameRequest = 0, receiveTimer = 0, cursor = 0, lastPaint = 0, rateStarted = performance.now(), paintCount = 0;
     let pending = [], latestBatch = null, latestPoint = null, resetView = false;
     let recordedSequence = null, streamError = false, receiving = false;
@@ -1252,24 +619,10 @@ export default function App() {
     },1000);
     const unsubscribeFrames = subscribeSensorFrames(() => { void receiveSensor(); });
     void receiveSensor();
-    // Keep read-only motor feedback and the existing page lease while viewing test results.
-    let motorPolling = false;
-    const motorTimer = window.setInterval(async () => {
-      if (!active || viewRef.current === "bench" || motorPolling || !token.current) return;
-      motorPolling = true;
-      try {
-        const result = await fetchJson('/api/motor-current/status', { signal: AbortSignal.timeout(2500), cache: 'no-store' });
-        if (active) updateDevice('current-motor', result);
-      } catch {
-        if (active) updateDevice('current-motor', { connected: false });
-      } finally { motorPolling = false; }
-    }, 250);
-
     const sensorTimer = window.setInterval(() => {
       const sensor = devicesRef.current["torque-sensor"];
       if (!sensor?.connected) return;
-      if (!["hex6", "hex8"].includes(sensor.config?.protocol)) void runTorqueSensorAction("read", { quiet: true });
-      else if (recording.current && latestPoint && latestPoint.sequence !== recordedSequence) {
+      if (["hex6", "hex8"].includes(sensor.config?.protocol) && recording.current && latestPoint && latestPoint.sequence !== recordedSequence) {
         recordedSequence = latestPoint.sequence;
         recording.current.samples.push({ ...latestPoint, t: Math.max(0, latestPoint.t - recording.current.engineOrigin) });
         setActiveRecord({ ...recording.current, count: recording.current.samples.length });
@@ -1277,8 +630,8 @@ export default function App() {
           recording.current.samples=recording.current.samples.filter((_,index)=>index%2===0);
       }
     }, SENSOR_POLL_MS);
-    return () => { active = false; window.clearInterval(timer); window.clearInterval(sensorTimer);
-      unsubscribeDevices();unsubscribeFrames();window.clearTimeout(receiveTimer); window.clearInterval(motorTimer); window.clearInterval(displayRateTimer); cancelAnimationFrame(frameRequest); };
+    return () => { active = false; unsubscribeReadings(); window.clearInterval(sensorTimer);
+      unsubscribeDevices();unsubscribeFrames();window.clearTimeout(receiveTimer); window.clearInterval(displayRateTimer); cancelAnimationFrame(frameRequest); };
 
   }, []);
 
@@ -1354,9 +707,7 @@ export default function App() {
       maxVoltage: config.maxVoltage === "" ? null : Number(config.maxVoltage),
       maxCurrent: config.maxCurrent === "" ? null : Number(config.maxCurrent),
     };
-    return config.transport === "serial"
-      ? { ...common, device: config.device, baud: Number(config.baud), parity: config.parity, stopbits: Number(config.stopbits) }
-      : { ...common, host: config.host, tcpPort: Number(config.tcpPort) };
+    return { ...common, device: config.device, baud: Number(config.baud), parity: config.parity, stopbits: Number(config.stopbits) };
   }
 
   function connectSupply(id) {
@@ -1467,7 +818,7 @@ export default function App() {
         previewOnly:true,
         source: "hardware",
         sensorRangeNm: state.range,
-        motorTargetSpeedRpm: null,
+        motorTargetSpeedRpm: first.targetSpeed,
         brakeTargetCurrentA: Number.isFinite(state.targetCurrent) ? state.targetCurrent : null,
         motorConnected: state.motorConnected,
         sensorConnected: state.sensorConnected,
@@ -1571,7 +922,6 @@ export default function App() {
     limits: (id, limits) => runAction(id, "limits", limits, "电机电源最大限幅已应用"),
     updateDevice,
     showSupplies: () => DESKTOP ? setSettings(true) : document.getElementById("supply-controls")?.scrollIntoView({ behavior: "smooth", block: "start" }),
-    motorState: payload => updateDevice("current-motor", payload),
     coupledState,
   });
   const supplyActions = useMemo(() => Object.fromEntries(SUPPLIES.map(({id}) => [id, {
@@ -1610,11 +960,36 @@ export default function App() {
   const historyUnit = { torque: "N·m", speed: "rpm", shaftPowerKw: "kW", current: "A" }[historyMetric];
   const display = (value, digits) => value == null ? "—" : value.toFixed(digits);
 
+  const {localRows,fullRows} = useMemo(() => {
+    const matches=recordFilter(search);
+    return search ? {localRows:records.filter(matches),fullRows:fullHistory.filter(matches)}
+      : {localRows:records,fullRows:fullHistory};
+  }, [records,fullHistory,search]);
+  const recordCount=records.length+fullHistory.length;
+  const driveMetric=electricalMetric || metric==="current";
+  const metricSourceConnected=driveMetric ? state.motorConnected : state.sensorConnected;
+  const noReading=displayPaused ? "暂停范围内没有有效读数" : metricSourceConnected ?
+    (driveMetric?"暂无有效驱动板读数":"暂无有效传感器读数") : undefined;
+  function readingShortcut(key:string,label:string) {
+    if (!DESKTOP) return null;
+    const diagnostics=key==='temperature' || key==='iq';
+    const active=diagnostics?undefined:desktopPane==='chart' && !characteristicView && metric===key;
+    return <button className="reading-link" aria-label={label} title={label} aria-pressed={active}
+      onClick={()=>{
+        setDesktopPane(diagnostics?'diagnostics':'chart');
+        if (diagnostics) {
+          requestAnimationFrame(()=>{
+            const panel=document.querySelector<HTMLElement>('.measurement-diagnostics');
+            if (panel) panel.scrollTop=key==='temperature' ? panel.querySelector<HTMLElement>('.encoder-compare')?.offsetTop ?? 0 : 0;
+          });
+        } else {setCharacteristicView(false);setMetric(key);}
+      }}/>;
+  }
   const motorDevice = devices["current-motor"];
   const motorConnectionBusy = !bridgeReady || connectingAll || disconnectingAll || Boolean(motorConnectionAction);
 
   const connectionControls = (
-    <section className="connection-notice" aria-label="一键连接">
+    <section className="connection-notice connection-overview" aria-label="一键连接">
       <div className="connection-summary" role={disconnectedChannels.length ? "alert" : "status"}>
         <p className={disconnectedChannels.length ? "connection-summary-missing" : "connection-summary-ready"}>
           <strong>{disconnectedChannels.length
@@ -1623,7 +998,7 @@ export default function App() {
         </p>
         <p>
           {disconnectedChannels.length > 0 && <>
-            {!state.sensorConnected ? "扭矩和转速不可用；" : "对应设备反馈不可用；"}
+            {!state.sensorConnected ? "暂时无法读取扭矩和转速。" : "部分设备反馈不可用。"}
             {state.loadEnabled === true ? <strong>制动电源输出仍开启。</strong> : "未连接的接口不参与控制。"}
             {activeRecord && "记录继续，未连接设备的读数留空。"}
           </>}
@@ -1638,7 +1013,10 @@ export default function App() {
         <button className="button" onClick={disconnectAll} disabled={motorConnectionBusy}>
           {disconnectingAll ? "正在断开…" : "一键断开"}
         </button>
-        {!DESKTOP && <button className="button small" onClick={() => setSettings(true)}>接口设置</button>}
+        {!DESKTOP && <>
+          {view==="bench" && <button className="button small" onClick={actions.showSupplies}>电源与传感器</button>}
+          <button className="button small" onClick={() => setSettings(true)}>接口设置</button>
+        </>}
       </div>
       <details className="connection-details" open={connectingAll || disconnectingAll || connectionReport.length > 0}>
         <summary>{disconnectingAll ? '正在断开…' : connectingAll ? '正在连接…' : connectionReport.length ? '接口操作结果' : '连接说明'}</summary>
@@ -1653,9 +1031,7 @@ export default function App() {
           {connectionReport.filter(line=>!CHANNELS.some(channel=>line.startsWith(channel.name+'：'))).map((line,index)=><p key={`scan-${index}`}>{line}</p>)}
           {!connectionReport.length && <p>{DESKTOP
             ? "应用自动列出本机设备接口。一键连接会自动识别两台电源和扭矩传感器。驱动板上电后发起 CAN 识别。"
-            : BROWSER_DIRECT
-            ? "首次使用时，在顶部逐个授权 USB 转接器。一键连接会自动识别两台电源和扭矩传感器。驱动板上电后发起 CAN 识别。"
-            : "自动发现设备，按本机记住的 USB 标识恢复连接；首次使用的电源需指定供电对象。双电源与传感器在下方配置，电机可在电流环面板独立连接与步进控制。"}</p>}
+            : "首次使用时，在顶部逐个授权 USB 转接器。一键连接会自动识别两台电源和扭矩传感器。驱动板上电后发起 CAN 识别。"}</p>}
         </div>
       </details>
     </section>
@@ -1734,6 +1110,7 @@ export default function App() {
           }}
           aria-label="Inntorque 扭矩工作台"
         >
+          {DESKTOP && <img className="app-icon" src={appIcon} alt="" width={26} height={26} />}
           <span className="brand-mark">
             <i />
             <i />
@@ -1743,36 +1120,37 @@ export default function App() {
             Inntorque<span>TEST & MEASUREMENT</span>
           </div>
         </a>
-        {DESKTOP && <AutoSaveStatus onOpen={() => {
-          void window.inntorqueDesktop.openDataFolder().catch(error => setToast(`无法打开数据目录：${error.message}`));
-        }}/>}
         <div className="nav-label">工作空间</div>
         <nav aria-label="主导航">
           <button
-            className={`nav-item ${view === "bench" ? "active" : ""}`}
+            aria-current={view === "bench" ? "page" : undefined} className={`nav-item ${view === "bench" ? "active" : ""}`}
             onClick={() => setView("bench")}
           >
             <Icon name="bench" />
             扭矩工作台
           </button>
           <button
-            className={`nav-item ${view === "records" ? "active" : ""}`}
+            aria-current={view === "records" ? "page" : undefined} className={`nav-item ${view === "records" ? "active" : ""}`}
             onClick={() => setView("records")}
           >
             <Icon name="records" />
-            试验记录<span className="nav-count">{records.length}</span>
+            试验记录{recordCount>0 && <span className="nav-count">{recordCount}</span>}
           </button>
-          <button className={`nav-item ${view === "specialized" ? "active" : ""}`} onClick={() => setView("specialized")}>
-            <Icon name="bench" />专项测试
+          <button aria-current={view === "specialized" ? "page" : undefined} className={`nav-item ${view === "specialized" ? "active" : ""}`} onClick={() => setView("specialized")}>
+            <Icon name="flask" />专项测试
           </button>
         </nav>
         {DESKTOP && <div className="desktop-toolbar">
-          <TestSubjectPicker />
+          <AutoSaveStatus onOpen={() => {
+            void window.inntorqueDesktop.openDataFolder().catch(error => setToast(`无法打开数据目录：${error.message}`));
+          }}/>
+          <TestSubjectPicker triggerRef={subjectButton} />
           {view === "bench" && <select aria-label="工作区视图" value={controlsVisible?'controls':desktopPane}
             onChange={event=>{
               const pane=event.target.value;
               setControlsVisible(pane==='controls');
               setDesktopPane(pane==='controls'?'chart':pane);
+              if (pane==='controls') requestAnimationFrame(()=>document.querySelector<HTMLElement>('.coupled-mode select')?.focus());
             }}>
             <option value="chart">测量曲线</option>
             <option value="diagnostics">反馈与事件</option>
@@ -1780,9 +1158,9 @@ export default function App() {
           </select>}
         </div>}
         <div className="sidebar-bottom">
-          <button className="nav-item" onClick={() => setSettings(true)}>
+          <button className="nav-item" aria-haspopup="dialog" onClick={() => setSettings(true)}>
             <Icon name="settings" />
-            {DESKTOP ? `设备设置 · ${CHANNELS.length - disconnectedChannels.length}/${CHANNELS.length}` : "设备与连接"}
+            {DESKTOP ? <>设备设置 · <span className="device-count" data-ready={!disconnectedChannels.length}>{CHANNELS.length-disconnectedChannels.length}/{CHANNELS.length}</span></> : "设备与连接"}
           </button>
           <div className="version">
             <span>INTERFACE PREVIEW</span>
@@ -1818,7 +1196,7 @@ export default function App() {
         {!DESKTOP && <div className={`simulation-banner hardware-banner ${bridgeReady ? "ready" : ""}`}>
           <div>
             <Icon name="info" size={17} />
-            <strong>{bridgeReady ? "真实设备模式" : BROWSER_DIRECT ? "设备执行器未就绪" : "通信桥未启动"}</strong>
+            <strong>{bridgeReady ? "真实设备模式" : "设备服务未就绪"}</strong>
             <span>{bridgeReady ? "读数来自实际设备应答；未接入接口保持未连接" : "设备通道不可用；不会显示模拟连接或读数"}</span>
           </div>
           <button onClick={() => setSettings(true)}>
@@ -1849,7 +1227,7 @@ export default function App() {
             className="button stop-all"
             onClick={stopAll}
             disabled={!bridgeReady}
-            title="关闭制动电源输出；电机输出使用电流环面板停止"
+            title="关闭制动电源输出；电机输出使用电机控制面板停止"
           >
             <Icon name="stop" size={15} />
             关闭制动输出
@@ -1892,13 +1270,13 @@ export default function App() {
                 </button>
               ))}
             </section>}
-            {!DESKTOP && supplyControls}
             <div className="workspace-grid">
               <section className="measurement-area" aria-label="测量与记录">
                 <div className="readings">
                   <article
                     className={`reading torque-reading ${!state.sensorConnected ? "stale" : ""}`}
                   >
+                    {readingShortcut('torque','查看扭矩时间曲线')}
                     <div className="reading-label">
                       <span>减速箱输出扭矩</span>
                       <Icon name="sensor" size={20} />
@@ -1922,27 +1300,32 @@ export default function App() {
                       <span>量程 {state.range} N·m</span>
                     </div>
                   </article>
-                  <article className="reading">
+                  <article className="reading speed-reading">
+                    {readingShortcut('speed','查看转速时间曲线')}
                     <div className="reading-label">
                       <span>输出转速</span>
-                      <Icon name="pulse" size={19} />
+                      <Icon name="speed" size={19} />
                     </div>
                     <div className="value">
                       <span>{display(sample.speed, 0)}</span>
                       <small>rpm</small>
                     </div>
+                    {DESKTOP && <div className="reading-foot">传感器实测</div>}
                   </article>
-                  <article className="reading">
-                    <div className="reading-label"><span>输出轴功率</span><Icon name="power" size={18} /></div>
+                  <article className="reading shaft-reading">
+                    {readingShortcut('shaftPowerKw','查看轴功率时间曲线')}
+                    <div className="reading-label"><span>输出轴功率</span><Icon name="bolt" size={18} /></div>
                     <div className="value"><span>{display(Number.isFinite(sample.shaftPowerKw) ? sample.shaftPowerKw * 1000 : null, 1)}</span><small>W</small></div>
+                    {DESKTOP && <div className="reading-foot">扭矩与转速计算值</div>}
                   </article>
                   <article className="reading current-reading" aria-label="驱动 Iq">
+                    {readingShortcut('iq','查看电流详细反馈')}
                     <div className="reading-label">
-                      <span>驱动 Iq</span>
-                      <Icon name="power" size={18} />
+                      <span>实时 Iq</span>
+                      <Icon name="pulse" size={18} />
                     </div>
-                    <div className="current-line current-iq">
-                      <span>实时 Iq</span><strong>{display(liveCurrents.iq, 3)} <small>A</small></strong>
+                    <div className="value current-iq">
+                      <span>{display(liveCurrents.iq, 3)}</span><small>A</small>
                     </div>
                     <div className="current-line">
                       <span>目标 Iq</span><strong>{display(sample.current, 3)} <small>A</small></strong>
@@ -1953,8 +1336,9 @@ export default function App() {
                       </div>)}
                     </div>
                   </article>
-                  <article className="reading" aria-label="电机温度读数">
-                    <div className="reading-label"><span>电机温度</span></div>
+                  <article className="reading temp-reading" aria-label="电机温度读数">
+                    {readingShortcut('temperature','查看温度和编码器对比')}
+                    <div className="reading-label"><span>电机温度</span><Icon name="thermometer" size={18} /></div>
                     <div className="value"><span>{display(motorTemperature, 1)}</span><small>°C</small></div>
                     <div className="current-line" aria-label="板载温度读数"><span>板载温度</span><strong>{display(boardTemperature, 1)} <small>°C</small></strong></div>
                     <div className="reading-foot"><span>{!state.motorConnected ? null
@@ -1967,11 +1351,11 @@ export default function App() {
                 <section className="panel chart-panel">
                   <div className="panel-heading">
                     <div>
-                      <h2>{characteristicView ? "扭矩特性曲线" : "实时曲线"}</h2>
+                      <h2><Icon name="pulse" size={18}/>{characteristicView ? "扭矩特性曲线" : "实时曲线"}</h2>
                       {displayPaused && <span className="panel-caption">{frozenRun ? "试验已结束" : "显示已暂停"}</span>}
                     </div>
                     <div className="chart-tools">
-                      <button className="button small" aria-pressed={characteristicView}
+                      <button className="button small chart-switch" aria-pressed={characteristicView}
                         onClick={() => setCharacteristicView(!characteristicView)}>
                         {characteristicView ? "查看时间曲线" : "查看扭矩特性曲线"}
                       </button>
@@ -1988,7 +1372,7 @@ export default function App() {
                         <option value="60">最近 60 秒</option>
                       </select>
                       <button
-                        className={`button small ${displayPaused ? "selected" : ""}`}
+                        aria-pressed={displayPaused} className={`button small ${displayPaused ? "selected" : ""}`}
                         onClick={() => {
                           if (electricalMetric) setFrozenElectrical(frozenElectrical ? null : electricalSamples);
                           else if(frozen) resumeChart();
@@ -2012,7 +1396,7 @@ export default function App() {
                       ].map(([key, name, unit]) => (
                         <button
                           key={key}
-                          className={metric === key ? `active ${key}` : ""}
+                          className={`${key} ${metric===key?"active":""}`}
                           aria-pressed={metric === key}
                           onClick={() => setMetric(key)}
                         >
@@ -2021,7 +1405,7 @@ export default function App() {
                           <span>{unit}</span>
                         </button>
                       ))}
-                      <select aria-label="电气曲线" value={electricalMetric?metric:''}
+                      <select aria-label="电气曲线" className={electricalMetric?'active':''} value={electricalMetric?metric:''}
                         onChange={event=>setMetric(event.target.value || 'torque')}>
                         <option value="">电气曲线</option>
                         {Object.entries(ELECTRICAL_METRICS).map(([key,item])=>
@@ -2044,9 +1428,10 @@ export default function App() {
                     range={state.range}
                     windowSeconds={!electricalMetric&&fullTrial?Math.max(windowSeconds,(curveSamples.at(-1)?.t||0)-(curveSamples[0]?.t||0)):windowSeconds}
                     paused={displayPaused}
-                    empty={!metricHasData && !displayPaused}
-                    emptyLabel={electricalMetric&&devices['current-motor']?.connected?'当前没有板端有效读数':undefined}
-                    onConnect={electricalMetric&&devices['current-motor']?.connected?undefined:actions.showSupplies}
+                    empty={!metricHasData}
+                    waitingFor={driveMetric ? "电机驱动板" : "扭矩传感器"}
+                    emptyLabel={noReading}
+                    onConnect={noReading ? undefined : actions.showSupplies}
                   />
                   </>}
                   {characteristicView && <TorqueCharacteristics loadRun={frozenRun || (trialRun?.running?trialRun:null)} />}
@@ -2130,14 +1515,6 @@ export default function App() {
                   </details>
                 </section>}
                 <div className="measurement-diagnostics">
-                {DESKTOP && <section className="panel desktop-current-feedback" aria-label="电流详细反馈">
-                  <h2>电机电流反馈</h2>
-                  <dl>{[['iq', '实时 Iq'], ['ia', 'A 相'], ['ib', 'B 相'], ['ic', 'C 相']].map(([key, label]) =>
-                    <div key={key}><dt>{label}</dt><dd>{display(liveCurrents[key], 3)} A</dd></div>)}</dl>
-                  <p>三相为瞬时采样值；— 表示反馈缺失或已过期。</p>
-                </section>}
-
-                <EncoderCompareView sensor={devices['torque-sensor']} motor={devices['current-motor']}/>
                 <section className="event-section">
                   <button
                     className="event-toggle"
@@ -2173,66 +1550,72 @@ export default function App() {
                     </ol>
                   )}
                 </section>
+                {DESKTOP && <section className="panel desktop-current-feedback" aria-label="电流详细反馈">
+                  <h2>电机电流反馈</h2>
+                  <dl>{[['iq', '实时 Iq'], ['ia', 'A 相'], ['ib', 'B 相'], ['ic', 'C 相']].map(([key, label]) =>
+                    <div key={key}><dt>{label}</dt><dd>{display(liveCurrents[key], 3)} A</dd></div>)}</dl>
+                  <p>三相为瞬时采样值；— 表示反馈缺失或已过期。</p>
+                </section>}
+
+                <EncoderCompareView sensor={devices['torque-sensor']} motor={devices['current-motor']}/>
                 </div>
               </section>
               <aside className="control-area" aria-label="试验控制">
-                <CoupledCurrentPanel token={token} bridgeReady={bridgeReady}
+                <CoupledCurrentPanel token={token} draft={controlDraft} bridgeReady={bridgeReady}
                   sensorConnected={Boolean(devices['torque-sensor']?.connected)}
-                  missingDevices={disconnectedChannels.map(channel=>channel.name).join("、")}
-                  outputSpeedRpm={devices['torque-sensor']?.connected && Number.isFinite(devices['torque-sensor']?.snapshot?.speed)
-                    && Date.now()/1000-devices['torque-sensor'].snapshot.receivedAt<=1.5
-                    ?Math.abs(devices['torque-sensor'].snapshot.speed):null}
                   motorSupplyOn={Boolean(devices['motor-supply']?.connected && (devices['motor-supply']?.snapshot?.status & 128))}
-                  onMotorState={actions.motorState} onBrakeState={supplyActions['brake-supply'].onDeviceState}
                   onEvent={actions.addEvent} onRunState={actions.coupledState} />
-                {DESKTOP?<ControlDialog label="电机独立控制">
-                  <MotorCurrentPanel token={token} bridgeReady={bridgeReady} onState={actions.motorState} onEvent={actions.addEvent}/>
-                </ControlDialog>:<>
-                <details className="motor-single-controls">
-                  <summary>电机单独控制 / 详细反馈</summary>
-                <MotorCurrentPanel token={token} bridgeReady={bridgeReady}
-                  onState={actions.motorState} onEvent={actions.addEvent} />
-                </details>
-                </>}
                 {!DESKTOP&&<div className="control-hint"><Icon name="info" size={17} /><p>扭矩和转速必须来自真实传感器。制动电源的 V/A 设置与输出状态由设备应答确认。</p></div>}
               </aside>
             </div>
+            {!DESKTOP && supplyControls}
           </>
         ) : view === "specialized" ? (
-          <SpecializedTestsPanel token={token} bridgeReady={bridgeReady} />
+          <SpecializedTestsPanel token={token} bridgeReady={bridgeReady} draftsState={testDrafts}
+            onChooseSubject={DESKTOP ? ()=>subjectButton.current?.click() : undefined} />
         ) : (
           <section className="records-view">
-            <div className="records-toolbar">
-              <div>
-                <h2>
-                  本地记录 <span>{records.length}</span>
-                </h2>
-                <p>保留本地历史记录；新记录只保存设备实际读回的数据。</p>
-              </div>
-              <button
-                className="button primary"
-                onClick={() => setView("bench")}
-              >
-                <Icon name="plus" size={17} />
-                {activeRecord ? "返回正在记录的试验" : "返回工作台"}
+            {recordCount>0 && <div className="records-toolbar">
+              <h2>本地记录 <span>{fullRows.length+localRows.length} / {recordCount}</span></h2>
+              <RecordSearch value={search} onChange={value=>{setSearch(value);setSelected(null);}}/>
+              <button className="button" onClick={() => setView("bench")}>
+                <Icon name="back" size={16}/>{activeRecord ? "返回正在记录的试验" : "返回工作台"}
               </button>
-            </div>
-            {fullHistory.length>0 && <section className="panel" aria-label="完整参数记录历史"><h3>完整参数记录（磁盘保存）</h3>
-              <div className="records-table-wrap"><table className="records-table"><thead><tr><th>试验名称</th><th>开始时间</th><th>状态</th><th>完整数据</th></tr></thead><tbody>
-                {fullHistory.map(row=><tr key={row.id}><td>{row.name}<small className="record-subject">{subjectText(row.testSubject)}</small></td><td>{new Date(row.startedAt*1000).toLocaleString()}</td><td>{row.running?'记录中':row.state==='interrupted'?`中断：${row.reason}`:'已保存'}</td><td>
-                  {!row.running && <><button className="button small" onClick={()=>downloadFull(row)}>CSV</button> <button className="button small" onClick={()=>downloadFull(row,'timeline.jsonl')}>JSONL</button> <button className="button small" onClick={()=>downloadFull(row,'report.json')}>报告</button></>}
-                </td></tr>)}
-              </tbody></table></div></section>}
-            {records.length === 0 && fullHistory.length===0 ? (
-              <div className="empty-records">
-                <Icon name="records" size={42} />
-                <h3>暂无试验记录</h3>
-                <p>接入真实电源或传感器并开始记录后，数据会保存在这里。</p>
-                <button className="button" onClick={() => setView("bench")}>
-                  前往工作台
-                </button>
+            </div>}
+            {fullRows.length>0 && <section className="panel full-records" aria-label="完整参数记录历史">
+              <h3>完整参数记录 <span>{fullRows.length}</span></h3>
+              <div className="records-table-wrap">
+                <table className="records-table">
+                  <thead><tr><th>试验名称</th><th>开始时间</th><th>状态</th><th>完整数据</th></tr></thead>
+                  <tbody>
+                    {fullRows.map(row=><tr key={row.id}>
+                      <td>{row.name}<small className="record-subject">{subjectText(row.testSubject)}</small></td>
+                      <td>{new Date(row.startedAt*1000).toLocaleString("zh-CN",{hour12:false})}</td>
+                      <td>
+                        <span className="record-status" data-state={row.running?'running':row.state}>
+                          {row.running?'记录中':row.state==='interrupted'?`中断：${row.reason}`:'已保存'}
+                        </span>
+                      </td>
+                      <td>{!row.running && <div className="record-exports">
+                        <button className="button small" onClick={()=>downloadFull(row)}>CSV</button>
+                        <button className="button small" onClick={()=>downloadFull(row,'timeline.jsonl')}>JSONL</button>
+                        <button className="button small" onClick={()=>downloadFull(row,'report.json')}>报告</button>
+                      </div>}</td>
+                    </tr>)}
+                  </tbody>
+                </table>
               </div>
-            ) : (
+            </section>}
+            {!localRows.length && !fullRows.length && (
+              <div className="empty-records">
+                <Icon name={recordCount?"search":"records"} size={36} />
+                <h3>{recordCount?"没有匹配的记录":"暂无试验记录"}</h3>
+                <p>{recordCount?"可以按试验名称、电机或驱动板重新搜索。":"在工作台完成采集后，可在这里查看记录和导出数据。"}</p>
+                {recordCount ? <button className="button" onClick={()=>setSearch("")}>清空搜索</button>
+                  : <button className="button primary" onClick={() => setView("bench")}>前往工作台</button>}
+              </div>
+            )}
+            {localRows.length>0 && (
               <div className="records-table-wrap">
                 <table className="records-table">
                   <thead>
@@ -2246,7 +1629,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {records.map((record) => (
+                    {localRows.map((record) => (
                       <tr
                         key={record.id}
                         className={
@@ -2258,6 +1641,7 @@ export default function App() {
                             className="record-name"
                             onClick={() => {
                               setSelected(record);
+                              requestAnimationFrame(()=>historyDetail.current?.focus());
                               setHistoryMetric("torque");
                             }}
                           >
@@ -2297,7 +1681,7 @@ export default function App() {
               </div>
             )}
             {selected && (
-              <section className="panel history-chart history-details">
+              <section ref={historyDetail} tabIndex={-1} className="panel history-chart history-details">
                 <div className="panel-heading">
                   <div>
                     <h2>{selected.name}</h2>
@@ -2349,7 +1733,7 @@ export default function App() {
                     ].map(([key, name, unit]) => (
                       <button
                         key={key}
-                        className={historyMetric === key ? `active ${key}` : ""}
+                        className={`${key} ${historyMetric===key?"active":""}`}
                         aria-pressed={historyMetric === key}
                         onClick={() => setHistoryMetric(key)}
                       >
@@ -2362,6 +1746,8 @@ export default function App() {
                 </div>
                 <Plot
                   samples={historySamples}
+                  empty={!historyValues.length}
+                  emptyLabel="本记录没有该指标的有效读数"
                   metric={historyMetric}
                   range={selected.range}
                   windowSeconds={Math.max(
@@ -2446,8 +1832,32 @@ export default function App() {
           <span>未接入设备的读数保持空值</span>
         </footer>
       </main>
-      {DESKTOP && <DesktopDevices open={settings} onClose={() => setSettings(false)}>
-        <section className="connection-notice" aria-label="电机驱动板连接">
+      {DESKTOP && <footer className="device-strip" aria-label="设备状态">
+        {CHANNELS.map(channel=>{
+          const device=devices[channel.id];
+          const connected=Boolean(device?.connected && device.snapshot);
+          const on=channel.id==='current-motor'?state.motorEnabled:channel.id==='torque-sensor'?null:
+            Boolean(device?.snapshot?.status & 128);
+          const status=connected?(on?'输出中':'已连接'):'未连接';
+          return <button key={channel.id} data-connected={!!connected} data-active={!!connected && !!on}
+            title={channel.name+' · '+status+'，打开设备设置'} aria-label={channel.name+' · '+status} aria-haspopup="dialog"
+            onClick={()=>setSettings(channel.id)}>
+            <i/>{channel.name}<span>{status}</span>
+          </button>;
+        })}
+        {view==="bench" && <button className="controls-toggle" aria-pressed={controlsVisible}
+          onClick={()=>{setControlsVisible(!controlsVisible);setDesktopPane("chart");}}>
+          <Icon name={controlsVisible?'back':'motor'} size={15}/>{controlsVisible?'返回曲线':'试验控制'}
+        </button>}
+        {view==="bench" && <button className="feedback-toggle" aria-pressed={desktopPane==='diagnostics'}
+          onClick={()=>{setControlsVisible(false);setDesktopPane(desktopPane==='diagnostics'?'chart':'diagnostics');}}>
+          <Icon name={desktopPane==='diagnostics'?'bench':'pulse'} size={15}/>
+          {desktopPane==='diagnostics'?'返回曲线':'反馈与事件'}
+        </button>}
+      </footer>}
+      {DESKTOP && <DesktopDevices open={!!settings} target={typeof settings==="string"?settings:""} onClose={() => setSettings(false)}
+        overview={connectionControls} range={rangeControl}>
+        <section className="connection-notice" id="device-current-motor" aria-label="电机驱动板连接" tabIndex={-1}>
           <div className="connection-summary">
             <p><strong>电机驱动板</strong></p>
             <p role="status">{motorConnectionAction === "connect" ? "正在连接…" : motorConnectionAction === "disconnect" ? "正在释放 CAN 接口…" : motorDevice?.connected ? "已连接" : "未连接"}</p>
@@ -2460,8 +1870,6 @@ export default function App() {
               onClick={() => changeMotorConnection("disconnect")}>断开电机</button>
           </div>
         </section>
-        {rangeControl}
-        {connectionControls}
         {supplyControls}
       </DesktopDevices>}
       {!DESKTOP && settings && (

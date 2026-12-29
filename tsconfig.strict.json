@@ -9,6 +9,13 @@
   },
   "include": [
     "browser/bytes.ts",
+    "browser/foc-modes.ts",
+    "browser/recording-export.ts",
+    "browser/foc-protocol.ts",
+    "browser/motor.ts",
+    "browser/motor-control.ts",
+    "browser/transports.ts",
+    "browser/characteristic-points.ts",
     "browser/types.ts",
     "browser/messages.ts",
     "browser/events.ts",

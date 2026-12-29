@@ -30,7 +30,7 @@ export default function BrakeCurrentPanel({token,onState,onEvent,children}) {
   useEffect(()=>subscribeDevices(state=>{
     if(pendingActions.current)return;
     const data=state.routes?.['/api/brake-current/status'];
-    if(data){setRun(data.run||{});setDevice(state.streamOnline===false?{connected:false}:data.device||{connected:false});if(data.run?.running&&data.run.mode!=='torque')setMode('step');}
+    if(data){setRun(data.run||{});setDevice(state.streamOnline===false?{connected:false}:data.device||{connected:false});if(data.run?.running&&data.run.mode!=='fixed_torque')setMode('step');}
   }),[]);
   async function action(name) {
     if(name==='stop' && stopPending.current)return;
@@ -47,9 +47,10 @@ export default function BrakeCurrentPanel({token,onState,onEvent,children}) {
         if(!health.ok)throw new Error('通信桥不可用');
         token.current=(await health.json()).token;
       }
-      const response=await apiFetch(`/api/brake-current/${name}`,{
+      const fixed=name==='stop'&&run.mode==='fixed_torque';
+      const response=await apiFetch(fixed?'/api/brake-current/fixed-output':`/api/brake-current/${name}`,{
         method:'POST',headers:{'Content-Type':'application/json','X-MotorBench-Token':token.current},
-        body:JSON.stringify(name==='start'?Object.fromEntries(Object.entries(form).map(([k,v])=>[k,Number(v)])):{}),
+        body:JSON.stringify(fixed?{on:false}:name==='start'?Object.fromEntries(Object.entries(form).map(([k,v])=>[k,Number(v)])):{}),
         signal:AbortSignal.timeout(15000),
       });
       const data=await response.json();
@@ -64,10 +65,9 @@ export default function BrakeCurrentPanel({token,onState,onEvent,children}) {
   }
   const measured=device.connected?device.snapshot?.measured?.[1]:null;
   const current=Number.isFinite(measured)?(measured/10**Number(device.config?.currentDecimals??3)).toFixed(3):'—';
-  if(run.running&&run.mode==='torque')return <div className="brake-control-panel">
-    <p className="hw-readback">力矩测试已接管制动电源 · 目标 {Number(run.targetNm||0).toFixed(2)} N·m · 实际电流 {current} A</p>
-    <p className="hw-safety-note">加载由曲线旁的两阶段测试统一控制。</p>
-    <button className="button danger" onClick={()=>action('stop')}>停止两路输出</button>
+  if(run.running&&run.mode==='fixed_torque')return <div className="brake-control-panel">
+    <p className="hw-readback">固定制动 · 目标 {run.targetNm==null?'—':run.targetNm.toFixed(2)} N·m · 实际电流 {current} A</p>
+    <button className="button danger" disabled={busy} onClick={()=>action('stop')}>停止固定制动</button>
     {error&&<p className="hw-inline-error" role="alert">{error}</p>}
   </div>;
   return <div className="brake-control-panel">

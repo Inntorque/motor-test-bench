@@ -24,6 +24,8 @@ jobs:
     with:
       ref: ${{ inputs.tag || github.ref_name }}
   draft:
+    # Local signing is the default. Every tag still runs the full verification matrix.
+    if: github.event_name == 'workflow_dispatch' || vars.INNTORQUE_CI_SIGNING == 'true'
     needs: verify
     runs-on: ubuntu-24.04
     environment: release

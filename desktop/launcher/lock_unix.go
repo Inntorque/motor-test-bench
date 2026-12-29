@@ -24,3 +24,4 @@ func lockRoot(root string) (*os.File, error) {
 	return f, nil
 }
 func showError(message string) { fmt.Fprintln(os.Stderr, message) }
+func showInfo(message string)  { fmt.Println(message) }

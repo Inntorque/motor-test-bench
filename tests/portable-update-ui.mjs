@@ -8,6 +8,7 @@ import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {generateKeyPairSync,createHash,sign} from 'node:crypto';
 import {chromium} from 'playwright';
+import {build} from 'vite';
 
 const project=resolve(import.meta.dirname,'..');
 const go=process.env.GO_BINARY||'go';
@@ -16,6 +17,9 @@ const parts=version.split('.').map(Number),nextVersion=[parts[0],parts[1],parts[
 const source=resolve(process.env.PORTABLE_SOURCE||join(project,'artifacts/releases',`v${version}`,`InntorqueBench-${process.platform}-x64-${version}-portable.zip`));
 const output=join(project,'.runtime/portable-validation');await mkdir(output,{recursive:true});
 const fixture=await mkdtemp(join(output,'run-')),root=join(fixture,'app');
+await build({configFile:false,root:project,publicDir:false,build:{outDir:join(fixture,'serial'),minify:true,
+  lib:{entry:join(project,'tests/fixtures/browser-serial.js'),name:'BrowserSerialFixture',formats:['iife'],fileName:()=>'fixture.js'}}});
+const serialFixture=await readFile(join(fixture,'serial/fixture.js'),'utf8');
 const launcher=process.platform==='win32'?'测功机.exe':'测功机';
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 let child,browser,exit,inspectorPort,debugPort,passed=false;
@@ -55,7 +59,26 @@ async function evaluateMain(expression){
 }
 const electron="process.getBuiltinModule('module').createRequire(process.cwd()+'/main.cjs')('electron')";
 async function close(page){
+ // Recording now starts with a motor run. Only connect to the injected virtual board.
+ await page.addInitScript({content:serialFixture+'\nwindow.__serialFixture.granted=true;'});
+ await page.reload();
+ await page.getByText('应用已就绪 · 本机设备直连',{exact:true}).waitFor({state:'attached'});
+ await page.evaluate(async()=>{
+   const {board}=window.__serialFixture;
+   const health=await(await fetch('/api/v1/health')).json();
+   const result=await fetch('/api/v1/motor-current/connect',{method:'POST',headers:{'Content-Type':'application/json',
+     'X-Motorbench-Token':health.token,'X-Workbench-Client':'portable-test-client-0001','X-Control-Epoch':String(health.safety.epoch)},body:'{}'});
+   if(!result.ok)throw Error(await result.text());
+   board.state=11;
+ });
+ const recorded=running=>page.evaluate(async expected=>{
+   const state=await (await fetch('/api/desktop/parameters')).json();
+   return state.running===expected && !state.saving && !state.error && state.rows>0;
+ },running);
+ await until(()=>recorded(true),'virtual run did not start recording');
  const current=await page.evaluate(async()=>(await fetch('/api/desktop/autosave')).json());
+ await page.evaluate(()=>{window.__serialFixture.board.state=8;});
+ await until(()=>recorded(false),'virtual run did not finish recording');
  await evaluateMain(electron+'.BrowserWindow.getAllWindows()[0].close()');
  const result=await waitForExit('launcher did not close after data save');
  assert.equal(result.code,0);child=null;browser=null;
@@ -102,8 +125,13 @@ try {
  // Replace only the remote distribution and operator choices in this isolated Electron process.
  await evaluateMain(`(()=>{
    const app=${electron},fs=process.getBuiltinModule('fs'),stream=process.getBuiltinModule('stream');
-   app.net.fetch=async url=>{
-     const manifest=String(url).endsWith('.json');
+   globalThis.fetch=async url=>{
+     const name='update-${process.platform}-x64.json';
+     if(url==='https://api.github.com/repos/Inntorque/motor-test-bench/releases/latest'){
+       const result=Response.json({tag_name:'v${nextVersion}',assets:[{name,state:'uploaded'}]});
+       Object.defineProperty(result,'url',{value:url});return result;
+     }
+     const manifest=url==='https://github.com/Inntorque/motor-test-bench/releases/download/v${nextVersion}/'+name;
      if(!manifest && url!=='https://example.invalid/test-only.zip')throw Error('unexpected fixture request');
      const path=manifest?${JSON.stringify(join(fixture,'manifest.json'))}:${JSON.stringify(zip)};
      const result=new Response(stream.Readable.toWeb(fs.createReadStream(path)));
@@ -117,7 +145,7 @@ try {
  page=await open();
  await evaluateMain(`(()=>{
    const app=${electron};
-   app.net.fetch=async()=>{throw Error('offline')};
+   globalThis.fetch=async()=>{throw Error('offline')};
    app.dialog.showMessageBox=async(win,options)=>({response:options.buttons?.[0]==='保存并重启更新'?0:1});
    app.Menu.getApplicationMenu().getMenuItemById('check-update').click();
  })()`);

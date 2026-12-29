@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
 import {Bench} from '../browser/bench.ts';
 import {utc} from '../browser/bytes.ts';
-import {VirtualBoard} from './fixtures/virtual-mbp.js';
+import {VirtualBoard} from './fixtures/virtual-foc.js';
 
 async function fixture(t, writeParameter) {
   const packets = [];
@@ -16,7 +16,7 @@ async function fixture(t, writeParameter) {
     await writeParameter?.(packet);
     return {file:'/fixture/data/'+packet.id+'.csv'};
   }};
-  const store = {get:async()=>undefined,put:async()=>{},entries:async()=>[]};
+  const store = {get:async()=>undefined,put:async()=>{},latest:async()=>[]};
   const bench = new Bench(io,store,()=>{},true);
   const brake = bench.channels['brake-supply'];
   let brakeOn = false, output = false, phaseMa = 0, age = 0;
@@ -52,7 +52,7 @@ test('each motor run uses its own archive across fixed brake intervals',async t=
   tick(false);
   assert.deepEqual(packets,[]);
   assert.deepEqual(archives,[]);
-  Object.assign(bench.motor.run,{id:'current-loop',running:true,phase:'running',mode:'current_loop'});
+  Object.assign(bench.motor.run,{id:'current-loop',running:true,phase:'running',mode:'current'});
   tick(true,1234);
   await setImmediate();
   assert.equal((await status()).running,true);
@@ -68,7 +68,7 @@ test('each motor run uses its own archive across fixed brake intervals',async t=
   await setImmediate();
   assert.equal((await status()).running,false);
   await bench.brake.stop();
-  Object.assign(bench.motor.run,{id:'dyno',running:true,phase:'running',mode:'dyno'});
+  Object.assign(bench.motor.run,{id:'speed',running:true,phase:'running',mode:'speed'});
   tick(true,5678);
   bench.motor.run.running = false;
   tick(false);
@@ -112,16 +112,15 @@ test('a write failure from the preceding motor run cannot suppress a later recor
   assert.equal(archives.filter(packet=>packet.report?.running===false).length,1);
 });
 
-test('a confirmed MBP start and stop saves the run even with the 50 ms capture timer disabled',async t=>{
+test('a confirmed v4 start and stop saves the run even with the 50 ms capture timer disabled',async t=>{
   const {bench,packets,status} = await fixture(t);
   const board = new VirtualBoard(), device = bench.device;
   delete bench.motor.status;
   device.io = board;
-  const timer = setInterval(()=>board.publish(),30);
-  t.after(async()=>{clearInterval(timer);await device.close();});
+  t.after(async()=>{await device.close();});
   await device.connect({device:'virtual-test-only',interface:'zqwl',node:1});
-  for (const mode of ['current_loop','dyno']) {
-    await device.startControl(mode,1,()=>{});
+  for (const target of [{mode:'current',targetA:1},{mode:'speed',targetRpm:30}]) {
+    await device.control(target,false,()=>{});
     assert.equal((await status()).running,true);
     await device.stop();
     assert.equal((await status()).running,false);

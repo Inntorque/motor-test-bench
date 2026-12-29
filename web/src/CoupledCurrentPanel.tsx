@@ -1,276 +1,223 @@
+import {useEffect,useRef,useState} from 'react';
+import {isMotorMode,modeCommands,modeNames,requireZero,type MotorMode,type MotorTarget} from '../../browser/foc-modes.ts';
+import type {CurrentMotor} from '../../browser/motor-control.ts';
 import type {CoupledCurrent} from '../../browser/control.ts';
-import type {RunState} from '../../browser/types.ts';
-type PanelCallbacks = {onRunState?: (state: RunState) => void; onMotorState?: (state: unknown) => void; onBrakeState?: (state: unknown) => void; onEvent?: (message: string) => void};
-import {subscribeDevices} from './deviceStore.ts';
-import {apiFetch,StopConfirmationError} from './apiClient.ts';
-import React, {useEffect, useRef, useState} from 'react';
-import ControlDialog from './ControlDialog.tsx';
 import {isOutputPoint} from '../../browser/characteristic-points.ts';
-import {TORQUE_SWEEP_DEFAULTS,currentTargetError,dynoBudgetError,torqueSweepError,torqueSweepRequest} from './torqueSweep.ts';
+import type {RunState} from '../../browser/types.ts';
+import {Icon} from './BenchPlots.tsx';
+import {apiFetch,StopConfirmationError} from './apiClient.ts';
+import {subscribeDevices} from './deviceStore.ts';
 
-const DESKTOP=Boolean(globalThis.window?.inntorqueDesktop);
-const KEY='motor-bench:torque-sweep:v3';
-function savedForm(): Record<string, string> {
-  try {
-    const current=localStorage.getItem(KEY)||localStorage.getItem('motor-bench:torque-sweep:v2');
-    const saved=JSON.parse(current||localStorage.getItem('motor-bench:torque-sweep:v1')||'{}');
-    return {motorMode:['current_loop','torque','current_loop_sweep'].includes(saved.motorMode)?saved.motorMode:'dyno',targetA:String(saved.targetA??0),targetNm:String(saved.targetNm??0),...Object.fromEntries(Object.entries(TORQUE_SWEEP_DEFAULTS).map(([key,value])=>[key,
-      key==='startNm'&&!current?'0':String(saved?.[key]??value)]))};
-  } catch {return {...TORQUE_SWEEP_DEFAULTS,motorMode:'dyno',targetA:'0',targetNm:'0'};}
+interface Props {
+  draft:ReturnType<typeof useControlDraft>;
+  token:{current:string};
+  bridgeReady:boolean;
+  motorSupplyOn:boolean;
+  sensorConnected:boolean;
+  onRunState:(run:RunState)=>void;
+  onEvent:(message:string)=>void;
 }
-const show=(value,digits=3)=>Number.isFinite(value)?value.toFixed(digits):'—';
-const phases={idle:'未运行',checking:'检查设备',ramping:'空载升速',awaiting_load:'待确认空载转速',loading:'阶梯加载',stopping:'两路停机确认中',stopped:'已结束'};
+type Status=Omit<ReturnType<CoupledCurrent['status']>,'motor'> & {motor:ReturnType<CurrentMotor['status']>};
+const defaults={targetRpm:'30',targetA:'0.5',speedRpm:'30',limitNm:'0.3',direction:'2',positionDeg:'0',aDeg:'0',bDeg:'60',
+  startNm:'0',stepNm:'0.1',maxNm:'2.7',fixedNm:'0.5'};
+const phases:Record<string,string>={idle:'待机',checking:'检查设备',starting:'启动中',running:'运行中',ramping:'空载升速',awaiting_load:'待加载',loading:'阶梯加载',stopping:'停机确认中',stopped:'已停止'};
+const show=(value:number|null|undefined,precision=1)=>value!=null && Number.isFinite(value)?value.toFixed(precision):'—';
+const numeric=(value:string)=>value.trim()?Number(value):NaN;
 
-function CoupledCurrentPanel({token,bridgeReady,sensorConnected,missingDevices,outputSpeedRpm,motorSupplyOn,onMotorState,onBrakeState,onEvent,onRunState}) {
-  const [form,setForm]=useState(savedForm),[status,setStatus]=useState<Partial<ReturnType<CoupledCurrent['status']>>>({run:{},motor:{},brake:{}});
-  const [busy,setBusy]=useState(false),[error,setError]=useState('');
-  const [fixedNm,setFixedNm]=useState('');
-  const [busLimitA,setBusLimitA]=useState('');
-  const [brakePending,setBrakePending]=useState(false);
-  const [pauseRequested,setPauseRequested]=useState(false);
-  const intent=useRef(0),pending=useRef(0),stopPending=useRef(false),motorStopPending=useRef(false),ended=useRef(null);
-  const callbacks=useRef<PanelCallbacks>({});callbacks.current={onMotorState,onBrakeState,onEvent,onRunState};
-  function apply(data) {
-    setStatus(previous=>({...previous,...data}));
-    if(data.run)callbacks.current.onRunState?.(data.run);
-    if(data.motor)callbacks.current.onMotorState(data.motor);
-    if(data.brake?.device)callbacks.current.onBrakeState(data.brake.device);
-    if(data.run?.id&&!data.run.running&&ended.current!==data.run.id) {
+function motorTarget(mode:MotorMode,form:typeof defaults):MotorTarget {
+  if (mode==='speed') return {mode,targetRpm:numeric(form.targetRpm)};
+  if (mode==='current') return {mode,targetA:numeric(form.targetA)};
+  const speedRpm=numeric(form.speedRpm), limitNm=numeric(form.limitNm);
+  return mode==='mit'?{mode,speedRpm,limitNm,direction:Number(form.direction),positionDeg:numeric(form.positionDeg)}
+    :{mode,speedRpm,limitNm,aDeg:numeric(form.aDeg),bDeg:numeric(form.bDeg)};
+}
+
+export function useControlDraft() {
+  const [form,setForm]=useState(defaults);
+  const [selected,setSelected]=useState<MotorMode>('speed');
+  const [stepped,setStepped]=useState(false);
+  return {form,setForm,selected,setSelected,stepped,setStepped};
+}
+
+export default function CoupledCurrentPanel({token,draft,bridgeReady,sensorConnected,motorSupplyOn,onRunState,onEvent}:Props) {
+  const {form,setForm,selected,setSelected,stepped,setStepped}=draft;
+  const [status,setStatus]=useState<Status>();
+  const [pending,setPending]=useState(''),[error,setError]=useState('');
+  const busy=!!pending;
+  const callbacks=useRef({onRunState,onEvent}),ended=useRef<string>(undefined),intent=useRef(0);
+  callbacks.current={onRunState,onEvent};
+  useEffect(()=>subscribeDevices((packet:{routes:Record<string,Status>})=>{
+    const data:Status=packet.routes?.['/api/coupled-current/status'];
+    if (!data) return;
+    setStatus(data);
+    callbacks.current.onRunState(data.run);
+    if (data.run.id && !data.run.running && ended.current!==data.run.id) {
       ended.current=data.run.id;
-      callbacks.current.onEvent(`力矩测试结束：${data.run.reason||'任务结束'}；${data.run.stopConfirmed===true?'两路输出关闭已确认':data.run.stopConfirmed===false?'存在未确认关闭的输出':'未开启输出'}`);
+      callbacks.current.onEvent('阶梯加载结束，'+(data.run.reason||'任务结束'));
     }
-  }
-  const applyRef=useRef(apply);applyRef.current=apply;
-  useEffect(()=>{try{localStorage.setItem(KEY,JSON.stringify(form));}catch{}},[form]);
-  useEffect(()=>subscribeDevices(state=>{
-    if(pending.current)return;
-    const data=state.routes?.['/api/coupled-current/status'];
-    if(data)applyRef.current(state.streamOnline===false?{...data,motor:{connected:false}}:data);
   }),[]);
-  const run=status.run||{}, motorRun=status.motor?.run||{};
-  const supported=status.capabilities?.fullIqRamp===true;
-  const independentRunning=!!(motorRun.running&&motorRun.independent);
-  const selectedMode=run.running?(run.motorMode==='current_loop'?'current_loop_sweep':'dyno')
-    :independentRunning?motorRun.mode:form.motorMode;
-  const torque=selectedMode==='torque', independent=selectedMode==='current_loop'||torque, maximum=selectedMode==='dyno';
-  const caps=status.motor?.snapshot?.capabilities;
-  const budgetSelectable=maximum && caps?.dynoBusBudget===true;
-  const budgetError=budgetSelectable?dynoBudgetError(busLimitA):'';
-  useEffect(()=>{setBusLimitA('');},[status.motor?.snapshot?.deviceUid]);
-  const sweepForm={...form,motorMode:maximum?'dyno':'current_loop',busLimitA:budgetSelectable?busLimitA:''};
-  const targetKey=torque?'targetNm':'targetA', targetLabel=torque?'目标力矩 / N·m':'目标 Iq / A 峰值';
-  const torqueLimit=caps?.torqueLimitNm;
-  const torqueTarget=Number(form.targetNm);
-  const invalid=torque?(torqueLimit==null?'等待读取驱动板力矩范围。'
-    :!form.targetNm.trim()||!Number.isFinite(torqueTarget)||Math.abs(torqueTarget)>torqueLimit?`目标力矩为 −${torqueLimit} 至 ${torqueLimit} N·m。`:'')
-    :independent?currentTargetError(form.targetA,caps):torqueSweepError(sweepForm,status.torqueCalibration,caps);
-  const otherOutput=!run.running && (status.brake?.run?.running || motorRun.running);
-  const safetyBlocked=status.safety?.blocked || run.stopConfirmed===false;
-  const canAdjustTarget=independent?independentRunning&&motorRun.phase==='running':!maximum&&run.running&&!run.loadRequested;
-  const blockedReason=!bridgeReady?'通信桥未连接。':!independent&&!supported?'通信服务尚未支持新版流程。'
-    :status.safety?.stopping||run.phase==='stopping'?'正在确认输出关闭，请等待。'
-    :safetyBlocked?'输出关闭未确认，请先重试停止。'
-    :!independent&&otherOutput?'请先关闭独立电机或制动输出。'
-    :!motorSupplyOn?'电机电源输出关闭，请先手动开启电机电源。'
-    :!status.motor?.connected?`电机通信未就绪：${status.motor?.error||'请连接电机并等待新鲜反馈。'}`
-    :!run.running&&!motorRun.running&&status.motor?.snapshot?.startBlockReason?status.motor.snapshot.startBlockReason
-    :!caps?.[maximum?'dyno':torque?'torque':'currentLoop']?'驱动板未声明所选控制模式的完整能力。'
-    :!independent&&!status.brake?.device?.connected?'制动电源未连接。'
-    :!independent&&!sensorConnected?'扭矩传感器未连接。':'';
-  const elapsed=run.loadStartedAt!=null ? (run.measurementEndedAt!=null?run.measurementEndedAt-run.loadStartedAt:run.loadElapsedS) : run.elapsed;
-  const ready=!blockedReason && (independent||!missingDevices);
-  const canLoad=!independent&&ready&&run.running&&!run.loadRequested&&run.mode==='torque_sweep'&&run.phase==='awaiting_load';
-  async function action(name,{pause=false}={}) {
-    const clickedAt = Date.now() / 1000;
-    const motorOnly=name.startsWith('motor-');
-    const localStop=name==='motor-stop';
-    const stopping=name==='stop'||localStop;
-    if(pending.current&&!stopping)return;
-    if(stopping&&stopPending.current || localStop&&motorStopPending.current)return;
-    if(!stopping&&name!=='load'&&invalid){setError(invalid);return;}
-    if(name==='load'&&!canLoad)return;
-    if(name==='stop')stopPending.current=true;
-    if(localStop)motorStopPending.current=true;
-    const currentIntent=++intent.current;
-    if(name==='start')setPauseRequested(false);
-    if(name==='stop'){
-      setPauseRequested(pause);
-      setStatus(previous=>({...previous,run:{...previous.run,phase:'stopping',stopConfirmed:null}}));
-    }
-    pending.current++;setBusy(true);setError('');
+  const motor=status?.motor, snapshot=motor?.snapshot, limits=snapshot?.limits, drive=motor?.run;
+  const run=status?.run, brake=status?.brake, fixed=brake?.run?.running && brake.run.mode==='fixed_torque';
+  const lastRun=useRef<string>(undefined);
+  useEffect(()=>{
+    if (!drive?.running || !drive.target || drive.id===lastRun.current) return;
+    lastRun.current=drive.id;
+    const {mode,...parameters}=drive.target;
+    setSelected(mode);
+    setForm(previous=>({...previous,...Object.fromEntries(Object.entries(parameters).map(([key,value])=>[key,String(value)]))}));
+  },[drive]);
+  const active=drive?.running || run?.running, liveMode=run?.running?run.mode:drive?.mode;
+  const mode=active && isMotorMode(liveMode)?liveMode:selected;
+  const mit=mode==='mit'||mode==='mit_cycle';
+  const sweep=run?.running||(!drive?.running && !mit && stepped);
+  const target=motorTarget(mode,form);
+  const safety=status?.safety, zero=snapshot?.zeroFlags??0;
+  const stopped=!!snapshot && !snapshot.motor.output_on && !active && !brake?.run.running;
+  const ready=bridgeReady && !!token.current && !safety?.stopping;
+  const canUpdate=drive?.phase==='running' && (sweep?run?.running && !run.loadRequested && ['ramping','awaiting_load'].includes(run.phase??''):drive.independent);
+  const calibration=status?.torqueCalibration;
+  const brakeOn=!!(brake?.device?.snapshot?.status&128);
+  const canStopMotor=drive?.running || snapshot?.motor.output_on || safety?.stopTargets?.motor || pending==='motor-current/start';
+  const canStopBoth=canStopMotor || run?.running || brake?.run.running || brakeOn || safety?.stopTargets?.both ||
+    pending==='coupled-current/start' || pending==='brake-current/fixed-output';
+  const brakeCurrent=brake?.device.connected?brake.device.snapshot?.measured?.[1]/10**Number(brake.device.config?.measuredCurrentDecimals??brake.device.config?.currentDecimals??3):null;
+  const fixedTarget=numeric(form.fixedNm);
+  const fixedValid=calibration && fixedTarget>=calibration.fixedMinTargetNm && fixedTarget<=calibration.maxTargetNm;
+  const points=run?.characteristicPoints?.filter(isOutputPoint)??[];
+  const brakeParams={startNm:numeric(form.startNm),stepNm:numeric(form.stepNm),maxNm:numeric(form.maxNm)};
+  let invalid='';
+  if (limits) {
     try {
-      if(!token.current||!['load','stop'].includes(name)){
-        const response=await apiFetch('/api/health',{cache:'no-store',signal:AbortSignal.timeout(3000)});
-        if(!response.ok)throw new Error('通信桥不可用');
-        token.current=(await response.json()).token;
+      modeCommands(target,limits,!!active);
+      requireZero(mode,zero);
+    } catch (failure) {invalid=failure.message;}
+  }
+  const reason=!bridgeReady?'等待设备服务连接':safety?.blocked?[safety.reason,...(safety.errors||[])].filter(Boolean).join('，'):
+    !active && run?.stopConfirmed===false?'两路关闭未确认。'+(run.stopErrors??[]).join('，'):
+    !motor?.connected||!snapshot?motor?.error||'请先连接电机驱动板':!active && !snapshot.readiness.flags?snapshot.readiness.detail:
+    invalid||(!active && !motorSupplyOn?'请先开启电机电源':sweep && (!sensorConnected || !brake?.device.connected)?'阶梯加载需要转矩传感器和制动电源':
+    sweep && !active && brake?.run.running?'请先关闭固定制动':
+    sweep && !active && !(brakeParams.startNm>=0 && brakeParams.stepNm>=.01 && brakeParams.stepNm<=1 && brakeParams.maxNm>0 && brakeParams.maxNm<=(calibration?.maxTargetNm??0) && brakeParams.startNm<=brakeParams.maxNm)?'请核对起点、步长和结束力矩':'');
+  const phase=(run?.running?run:drive)?.phase;
+  const message=error || safety?.stopping && '正在确认停机' || reason || motor?.error || (!active && sweep && run?.reason);
+  const warning=error || snapshot?.motor.fault || safety?.blocked && !safety.waitingForSupply;
+  async function send(route:string,body:object,label:string,stopping=false) {
+    if (busy && !stopping) return;
+    const request=++intent.current;
+    setPending(route);
+    setError('');
+    try {
+      const response=await apiFetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-MotorBench-Token':token.current},
+        body:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
+      const result=await response.json();
+      if (!response.ok) throw new Error(result.error||'设备未确认操作');
+      if (request!==intent.current) return;
+      if (result.skipped) return;
+      if (result.motor) {setStatus(result);onRunState(result.run);}
+      else if (route.startsWith('motor-current/')) setStatus(old=>old && {...old,motor:result});
+      else setStatus(old=>old && {...old,brake:result});
+      onEvent(label);
+    } catch (failure) {
+      if (request===intent.current) {
+        if (!(failure instanceof StopConfirmationError)) setError(failure.message);
+        onEvent(failure.message);
       }
-      if(currentIntent!==intent.current)return;
-      const route=motorOnly?(name==='motor-stop'?'stop-output':name.slice(6)):name;
-      const target={[targetKey]:Number(form[targetKey])};
-      const body=name==='motor-start'?{mode:selectedMode,...target}
-        :name==='start'?torqueSweepRequest(sweepForm,status.torqueCalibration)
-        :name==='load'?{id:run.id,clickedAt}
-        :route==='target'?{id:motorOnly?motorRun.id:run.id,...target}:{};
-      const response=await apiFetch(`/api/${motorOnly?'motor-current':'coupled-current'}/${route}`,{method:'POST',
-        headers:{'Content-Type':'application/json','X-MotorBench-Token':token.current},
-        body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
-      const data=await response.json();
-      if(currentIntent!==intent.current)return;
-      if(!response.ok)throw new Error(data.error||(motorOnly?'电机操作失败':'力矩测试操作失败'));
-      if(localStop&&data.run?.stopConfirmed!==true)throw new Error('电机输出关闭未确认');
-      applyRef.current(motorOnly?{motor:data}:data);
-      if(name==='motor-start')callbacks.current.onEvent(torque?'已请求启动力矩模式':'已请求启动独立电流环');
-      if(name==='motor-stop')callbacks.current.onEvent('电机停止输出已确认');
-      if(name==='start'){
-        callbacks.current.onEvent(`启动${data.run?.motorMode==='dyno'?'测功模式':'电流环模式'}，电流参考由驱动平滑拉升；制动保持零励磁。`);
-      }
-      if(route==='target')callbacks.current.onEvent(torque?`目标力矩已设置为 ${data.run.targetNm} N·m`:`电流环目标 Iq 已设置为 ${form.targetA} A`);
-      if(name==='load')callbacks.current.onEvent(`开始力矩加载：起点 ${form.startNm} N·m，步长 ${form.stepNm} N·m，结束目标 ${run.torqueConfig?.maxNm??'—'} N·m`);
-      if(name==='stop'&&pause&&data.run?.stopConfirmed===true)callbacks.current.onEvent('满转已暂停：电机输出关闭已确认，制动未加载；再次测试需重新启动①。');
-    }catch(failure){
-      if(currentIntent!==intent.current)return;
-      if(failure instanceof StopConfirmationError)setStatus(previous=>({...previous,safety:failure.safety}));
-      else setError(failure.message);
-    }
-    finally{pending.current--;setBusy(pending.current>0);if(name==='stop')stopPending.current=false;if(localStop)motorStopPending.current=false;}
+    } finally {if (request===intent.current) setPending('');}
   }
-  async function fixedOutput(on:boolean) {
-    setBrakePending(true);setError('');
-    try {
-      const health=await apiFetch('/api/health',{cache:'no-store',signal:AbortSignal.timeout(3000)});
-      if(!health.ok)throw new Error('通信桥不可用');
-      token.current=(await health.json()).token;
-      const response=await apiFetch('/api/brake-current/fixed-output',{method:'POST',
-        headers:{'Content-Type':'application/json','X-MotorBench-Token':token.current},
-        body:JSON.stringify(on?{on,targetNm:Number(fixedNm)}:{on}),signal:AbortSignal.timeout(15000)});
-      const data=await response.json();
-      if(!response.ok)throw new Error(data.error||'制动电源操作失败');
-      setStatus(previous=>({...previous,brake:data}));
-      callbacks.current.onBrakeState?.(data.device);
-    }catch(failure){setError(failure.message);}
-    finally{setBrakePending(false);}
+  function field(key:keyof typeof defaults,label:string,step=.1,min?:number,max?:number,locked=false) {
+    const stage=key==='startNm'||key==='stepNm'||key==='maxNm'?run?.torqueConfig?.[key]:undefined;
+    const activeValue=run?.running && stage!=null?String(stage):key==='fixedNm' && fixed?String(brake.run.targetNm??''):form[key];
+    return <label>{label}<input type="number" value={activeValue} disabled={busy||locked} step={step} min={min} max={max}
+      onChange={e=>{setForm({...form,[key]:e.target.value});setError('');}}/></label>;
   }
-  async function clearFault() {
-    if(pending.current)return;
-    const currentIntent=++intent.current;
-    pending.current++;setBusy(true);setError('');
-    try {
-      const health=await apiFetch('/api/health',{cache:'no-store',signal:AbortSignal.timeout(3000)});
-      if(!health.ok)throw new Error('通信桥不可用');
-      token.current=(await health.json()).token;
-      const response=await apiFetch('/api/motor-current/clear-fault',{method:'POST',
-        headers:{'Content-Type':'application/json','X-MotorBench-Token':token.current},
-        body:'{}',signal:AbortSignal.timeout(10000)});
-      const data=await response.json();
-      if(currentIntent!==intent.current)return;
-      if(!response.ok)throw new Error(data.error||'清除故障失败');
-      setStatus(previous=>({...previous,motor:data}));
-      callbacks.current.onMotorState?.(data);
-      callbacks.current.onEvent('已请求清除电机故障，设备状态已读回。');
-    }catch(failure){if(currentIntent===intent.current)setError(failure.message);}
-    finally{pending.current--;setBusy(pending.current>0);}
-  }
-  const field=(key,label,min,max,step)=><label key={key}>{label}<input aria-label={label} type="number" value={run.running ? run.torqueConfig?.[key] ?? form[key] : form[key]} min={min} max={max} step={step}
-    disabled={busy||run.running} onChange={event=>setForm(previous=>({...previous,[key]:event.target.value}))}/></label>;
-  const brake=status.brake?.device,amp=brake?.connected?brake.snapshot?.measured?.[1]/10**Number(brake.config?.currentDecimals??3):null;
-  const fixed = status.brake?.run?.mode==='fixed_torque';
-  const fixedOn = fixed && status.brake.run.running;
-  const brakeOn = !!(brake?.snapshot?.status & 128);
-  const fixedMin = status.torqueCalibration?.fixedMinTargetNm;
-  const fixedLimit = status.torqueCalibration?.maxTargetNm;
-  const fixedReferenceMin = status.torqueCalibration?.referenceMinNm;
-  const fixedTarget = Number(fixedNm);
-  const validFixedTarget = Number.isFinite(fixedTarget) && fixedTarget>=fixedMin && fixedTarget<=fixedLimit;
-  const lowEstimate = fixedOn && status.brake.run.targetNm<fixedReferenceMin;
-  const brakeCommandsLocked = brakePending||busy&&!independent||!bridgeReady||run.running||run.phase==='stopping'||status.safety?.stopping||
-    (status.brake?.run?.running && !fixed);
-  const notices = [
-    run.recordingError && {text:'记录异常：'+run.recordingError,alert:true},
-    error && {text:error,alert:true},
-    status.safety?.stopping && {text:'正在确认输出关闭。',alert:false},
-    !status.safety?.stopping&&run.stopConfirmed===false && {text:'两路关闭未全部确认：'+(run.stopErrors||[]).join('；')+'。请重试停止。',alert:true},
-    status.safety?.blocked&&!status.safety?.stopping&&run.stopConfirmed!==false && {text:[status.safety.reason,...(status.safety.errors||[])].filter(Boolean).join('；'),alert:true},
-    independent&&motorRun.reason&&{text:'电机停止：'+motorRun.reason,alert:true},
-    !independent&&missingDevices && {text:'待连接：'+missingDevices,alert:false},
-    !run.running&&invalid&&invalid!==budgetError && {text:invalid,alert:true},
-    !independent&&!supported && {text:'通信服务尚未就绪。',alert:false},
-    !run.running&&(independent||supported)&&!error&&!invalid&&!safetyBlocked&&(independent||!missingDevices)&&blockedReason && {text:blockedReason,alert:false},
-    !independent&&run.reason && {text:'结束原因：'+run.reason,alert:false},
-    !independent&&run.stopConfirmed===true && {text:pauseRequested?'电机已暂停，制动未加载。':'电机与制动输出关闭均已确认',alert:false},
-  ].filter(Boolean);
-  const points=run.characteristicPoints?.filter(isOutputPoint) || [];
-  const advanced=<dl className="bench-diagnostics">
-    <dt>轴端扭矩</dt><dd>{show(run.measuredNm)} N·m</dd>
-    <dt>制动器励磁电流 · 设定</dt><dd>{show(run.brakeCurrentA)} A</dd>
-    <dt>制动器励磁电流 · 回读</dt><dd>{show(amp)} A</dd>
-    {run.recordingId&&<><dt>记录编号</dt><dd>{run.recordingId}</dd></>}
-  </dl>;
-  const noticeList = notices.map((notice,index)=><p key={index} className={notice.alert?'hw-inline-error':'hw-readback'}>{notice.text}</p>);
-  return <section className="panel coupled-current-panel" aria-label="电机模式与力矩加载测试">
-    <div className="control-title"><h2>电机控制 / 力矩加载</h2></div>
-    <div className="hw-output-actions coupled-stage-actions">
-      <button className="button primary" disabled={busy||run.running||motorRun.running||!ready||!!invalid}
-        onClick={()=>action(independent?'motor-start':'start')}>{torque?'启动力矩模式':independent?'启动电流环':maximum?'① 启动测功模式':'① 启动电流环测功'}</button>
-      {independent
-        ? <button className="button danger" disabled={stopPending.current||motorStopPending.current||!bridgeReady||!(independentRunning||busy||motorRun.stopConfirmed===false)}
-          onClick={()=>action('motor-stop')}>停止电机输出</button>
-        : <button className="button primary" disabled={busy||!canLoad} onClick={()=>action('load')}>② 开启力矩输出</button>}
-      <button className="button danger" disabled={stopPending.current||!bridgeReady} onClick={()=>action('stop')}>停止两路输出</button>
-      {globalThis.INNTORQUE_BROWSER_DIRECT && status.motor?.connected && status.motor?.snapshot?.motor?.fault &&
-        <button className="button" disabled={busy||run.running||motorRun.running||status.brake?.run?.running||status.safety?.stopping||status.safety?.blocked||run.stopConfirmed===false||motorRun.stopConfirmed===false||status.motor.snapshot.motor.output_on!==false||!(status.motor.snapshot.motor.age_s>=0 && status.motor.snapshot.motor.age_s<=1)}
-          onClick={clearFault}>{busy?'正在清除故障…':'清除故障'}</button>}
+  const route=sweep?'coupled-current/':'motor-current/';
+  return <section className="panel coupled-current-panel" aria-label="电机控制与制动加载">
+    <div className="control-title">
+      <h2><Icon name="motor" size={18}/>电机控制</h2>
+      <span className="drive-indicator" data-state={snapshot?.motor.fault?'fault':!motor?.connected?'offline':active?'running':'ready'}>
+        {snapshot?.motor.fault?'驱动故障':!motor?.connected?'未连接':phases[phase??'idle']||'待机'}
+      </span>
     </div>
-    {notices.length>0&&<div className="coupled-notices">
-      {DESKTOP?<><p className={notices[0].alert?'hw-inline-error':'hw-readback'} role={notices[0].alert?'alert':'status'} title={notices[0].text}>{notices[0].text}</p>
-        {(notices.length>1||notices[0].alert||run.reason)&&<ControlDialog label="状态详情">{noticeList}</ControlDialog>}</>:noticeList}
-    </div>}
-    <div className="coupled-device coupled-motor">
-      <div className="coupled-device-title"><strong>{torque?'力矩模式设置':independent?'电流环设置':'① 电机空载准备'}</strong></div>
-      <label className="coupled-mode">电机输出模式<select aria-label="电机输出模式" disabled={busy||run.running||motorRun.running} value={selectedMode} onChange={event=>setForm(previous=>({...previous,motorMode:event.target.value}))}>
-        <option value="dyno">测功模式</option><option value="current_loop">电流环模式</option><option value="torque">力矩模式</option><option value="current_loop_sweep">电流环阶梯测功</option></select></label>
-      {budgetSelectable&&<div className="coupled-current-target"><label>测功母线预算 / A<input type="number" min={.1} max={20} step={.001} placeholder="驱动板默认"
-        aria-invalid={!!budgetError} aria-describedby={budgetError?'dyno-budget-error':undefined}
-        value={busLimitA} disabled={busy||run.running} onChange={event=>setBusLimitA(event.target.value)}/></label></div>}
-      {budgetError&&<p id="dyno-budget-error" className="hw-inline-error" role="alert">{budgetError}</p>}
-      {!maximum&&<div className="coupled-current-target"><label>{targetLabel}<input aria-label={targetLabel} type="number"
-        min={torque?(torqueLimit==null?undefined:-torqueLimit):caps?.currentLoopMinA??undefined} max={(torque?torqueLimit:caps?.currentLoopMaxA)??undefined}
-        step={torque ? 0.001 : 0.01} value={form[targetKey]} disabled={busy||!!run.loadRequested} onChange={event=>setForm(previous=>({...previous,[targetKey]:event.target.value}))}/></label>
-        <button className="button" disabled={busy||!canAdjustTarget||!!invalid||(independent&&!ready)} onClick={()=>action(independent?'motor-target':'target')}>{torque?'应用力矩':'应用电流'}</button></div>}
-      <div className="hw-output-actions coupled-motor-actions">
-        {DESKTOP?<ControlDialog label="诊断读数">{advanced}</ControlDialog>:<details className="coupled-help"><summary>诊断读数</summary>{advanced}</details>}{!independent&&<button className="button danger" disabled={busy||stopPending.current||!bridgeReady||!run.running||run.mode!=='torque_sweep'||run.loadRequested||!['checking','ramping','awaiting_load'].includes(run.phase)}
-        onClick={()=>action('stop',{pause:true})}>暂停电机输出</button>}</div>
-    </div>
-    {!independent&&<div className="coupled-device coupled-brake">
-      <div className="coupled-device-title"><strong>② 制动力矩阶梯 · 固定 2 s</strong></div>
-      <div className="hw-form-grid coupled-load-fields">{field('startNm','起始力矩 N·m',0,status.torqueCalibration?.maxTargetNm??99.9,.1)}{field('stepNm','力矩步长 N·m',.01,1,.01)}</div>
-      {run.loadStartedAt!=null && <dl className="stage-progress">
-        <div><dt>{run.running?'当前设定':'结束设定'}</dt><dd>{show(run.targetNm,2)} N·m</dd></div>
-        <div><dt>最近完成</dt><dd>{show(points.at(-1)?.torque,2)} N·m</dd></div>
-        <div><dt>已生成</dt><dd>{points.length} 点</dd></div>
-      </dl>}
-    </div>}
-    <div className="coupled-device fixed-brake">
-      <div className="manual-output-controls">
-        <label>固定制动力矩 N·m<input type="number" aria-label="固定制动力矩 N·m" min={fixedMin} max={fixedLimit} step={.01}
-          value={fixedOn?status.brake.run.targetNm??'':fixedNm} onChange={event=>setFixedNm(event.target.value)}
-          disabled={brakeCommandsLocked||fixedOn}/></label>
-        <button className="button" disabled={brakeCommandsLocked||!brake?.connected||status.safety?.blocked||fixedOn||brakeOn||
-          !validFixedTarget} onClick={()=>fixedOutput(true)}>开启制动</button>
-        <button className="button" disabled={brakeCommandsLocked||!brake?.connected||!(fixedOn||brakeOn||status.brake?.run?.stopConfirmed===false)}
-          onClick={()=>fixedOutput(false)}>关闭制动</button>
+    <div className="control-scroll">
+      {message&&<p className={warning?'hw-inline-error':'drive-note'} role={warning?'alert':'status'}>
+        <Icon name="info" size={15}/>{message==='电机未识别'?'请先连接电机驱动板':message}
+      </p>}
+      {snapshot?.motor.fault && <button className="button" disabled={!stopped||!ready||busy} onClick={()=>send('motor-current/clear-fault',{},'清故障已确认')}>清除故障</button>}
+      <div className="coupled-device coupled-motor">
+        <label className="coupled-mode">电机输出模式<select aria-label="电机输出模式" value={mode} disabled={busy||active}
+          onChange={e=>{if(isMotorMode(e.target.value))setSelected(e.target.value);setError('');}}>
+          {Object.entries(modeNames).map(([key,name])=><option key={key} value={key}>{name}</option>)}
+        </select></label>
+        <div className="hw-form-grid coupled-load-fields">
+          {mode==='speed' && field('targetRpm','目标转速 / rpm',.1,limits?-limits.speedRpm:undefined,limits?.speedRpm)}
+          {mode==='current' && field('targetA','目标 Iq / A',.001,limits?-limits.currentA:undefined,limits?.currentA)}
+          {mit && <>{field('speedRpm','移速 / rpm',.1,.1,limits?.speedRpm)}{field('limitNm','限矩 / N·m',.001,mode==='mit'?0:.001,limits?.torqueNm)}</>}
+          {mode==='mit' && <>{field('positionDeg','位置 / °',.1,0,360)}
+            <label>方向<select aria-label="方向" value={form.direction} disabled={busy} onChange={e=>setForm({...form,direction:e.target.value})}>
+              <option value="2">最短路径</option><option value="1">角度增加</option><option value="-1">角度减小</option>
+            </select></label></>}
+          {mode==='mit_cycle' && <>{field('aDeg','端点 A / °',.1,-359.9,359.9)}{field('bDeg','端点 B / °',.1,-359.9,359.9)}</>}
+        </div>
+        {limits && <p className="hw-readback">{mit?'上限 '+limits.speedRpm+' rpm · '+limits.torqueNm+' N·m':
+          mode==='current'?'范围 ±'+limits.currentA+' A':'输出轴范围 ±'+limits.speedRpm+' rpm'}</p>}
+        {mit && <div className="motor-zero"><span>{(zero&0x8d)===0x8d?'本次上电已置零':(zero&0x85)===0x85?'已有手动零位':'等待手动置零'}</span>
+          <button className="button" disabled={!stopped || !ready || busy || (zero&0x82)!==0x82}
+            onClick={()=>send('motor-current/zero',{},'输出轴零位已确认')}>当前位置置零</button></div>}
+        <div className="hw-output-actions coupled-stage-actions">
+          <button className="button primary" disabled={busy || !ready || !!reason || !!active || !limits}
+            onClick={()=>send(route+'start',sweep?{...target,brake:brakeParams}:target,'已请求启动'+modeNames[mode])}><Icon name="play" size={15}/>启动{modeNames[mode]}</button>
+          <button className="button" disabled={!ready || busy || !canUpdate || !!invalid}
+            onClick={()=>send(route+'target',{...target,id:sweep?run?.id:drive?.id},'目标已更新')}><Icon name="check" size={15}/>更新目标</button>
+        </div>
       </div>
-      {!fixedOn && fixedNm.trim() && Number.isFinite(fixedMin) && !validFixedTarget &&
-        <p className="hw-inline-error">请输入 {fixedMin}–{fixedLimit} N·m</p>}
-      {fixedOn && <p className="hw-readback">制动已开启{Number.isFinite(status.brake.run.targetA)?` · ${show(status.brake.run.targetA)} A`:''}
-        {lowEstimate?'（低力矩估算）':''}</p>}
+      <div className="drive-details">
+        <dl className="stage-progress motor-feedback" aria-label="电机实时反馈">
+          <div><dt>输出轴 rpm</dt><dd>{show(snapshot?.feedback.speed_rpm)}</dd></div>
+          <div><dt>Iq / A</dt><dd>{show(snapshot?.feedback.iq_a,3)}</dd></div>
+          <div><dt>位置 / °</dt><dd>{show(snapshot?.feedback.position_deg,2)}</dd></div>
+        </dl>
+        {mode==='mit_cycle' && <p className="hw-readback">板端自动换向 · 当前目标 {show(snapshot?.feedback.cycleTargetDeg)}°</p>}
+        {mode==='mit' && drive?.running && <p className="hw-readback">{snapshot?.feedback.holding?'已保持':'移动中'}</p>}
+        {snapshot && <details className="coupled-help"><summary>{snapshot.model} · 节点 {snapshot.node} · {snapshot.version}</summary>
+          <p>板型 {snapshot.board} · 减速档 {snapshot.gearbox} · 状态 {snapshot.motor.nativeState}<br/>
+            母线 {show(snapshot.feedback.vbus_v,2)} V · Id {show(snapshot.feedback.id_a,3)} A<br/>
+            电机 {show(snapshot.ntc.temp_c)} °C · 驱动 {show(snapshot.boardNtc.temp_c)} °C</p>
+        </details>}
+      </div>
+      {!mit && <div className="coupled-device coupled-brake">
+        <label className="motor-check"><input type="checkbox" checked={!!sweep} disabled={busy||active} onChange={e=>setStepped(e.target.checked)}/>阶梯加载<span> · 每级 2 s</span></label>
+        {sweep && <>
+          <div className="hw-form-grid coupled-load-fields">
+            {field('startNm','起点 / N·m',.01,0,calibration?.maxTargetNm,active)}
+            {field('stepNm','步长 / N·m',.01,.01,1,active)}
+            {field('maxNm','结束 / N·m',.01,.01,calibration?.maxTargetNm,active)}
+          </div>
+          <div className="hw-output-actions"><button className="button primary" disabled={busy||!ready||!motor?.connected||!sensorConnected||!motorSupplyOn||!brake?.device.connected||!run?.running||run.phase!=='awaiting_load'||run.loadRequested}
+            onClick={()=>send('coupled-current/load',{id:run?.id,clickedAt:Date.now()/1000},'开始阶梯加载')}>开始阶梯加载</button></div>
+          {run?.loadStartedAt!=null && <dl className="stage-progress">
+            <div><dt>{run.running?'当前设定':'结束设定'}</dt><dd>{show(run.targetNm,2)} N·m</dd></div>
+            <div><dt>最近完成</dt><dd>{show(points.at(-1)?.torque,2)} N·m</dd></div>
+            <div><dt>已生成</dt><dd>{points.length} 点</dd></div>
+          </dl>}
+          {run?.running && run.stopConfirmation?.state==='confirming' && <p className="hw-readback">保持制动 · 零速确认 {show(run.stopConfirmation.durationS)} / 5 s</p>}
+        </>}
+      </div>}
+      {(!sweep || fixed || brakeOn && !run?.running) && <div className="coupled-device fixed-brake">
+        <div className="coupled-device-title"><strong>固定制动</strong><b>回读 {show(brakeCurrent,3)} A</b></div>
+        <div className="hw-form-grid coupled-load-fields">
+          {field('fixedNm','制动力矩 / N·m',.01,calibration?.fixedMinTargetNm,calibration?.maxTargetNm,fixed)}
+          <button className={'button '+(fixed||brakeOn?'danger':'')} disabled={!bridgeReady || !fixed && !brakeOn && (!fixedValid || !!safety?.blocked || busy || !brake?.device.connected || !!active && !drive?.independent)}
+            onClick={()=>send('brake-current/fixed-output',fixed||brakeOn?{on:false}:{on:true,targetNm:fixedTarget},fixed||brakeOn?'固定制动已关闭':'固定制动已开启',fixed||brakeOn)}>
+            {fixed||brakeOn?'关闭制动':'开启制动'}</button>
+        </div>
+        {fixed && <p className="hw-readback">制动已开启 · {show(brake.run.targetA,3)} A{brake.run.targetNm<(calibration?.referenceMinNm??0)?' · 低量程为估算值':''}</p>}
+      </div>}
     </div>
-    {torque && independentRunning && <p className="run-status" role="status">
-      {motorRun.phase==='starting'?'正在启动力矩模式':'力矩模式运行中'} · 目标 {show(motorRun.targetNm)} N·m
-    </p>}
-    {run.running && <p className="run-status" role="status">{run.stopConfirmation?.state==='confirming'
-      ? `保持制动 · 零速确认 ${show(run.stopConfirmation.durationS,1)} / 5 s`
-      : `${phases[run.phase]||'运行中'} · ${Math.max(0,elapsed||0).toFixed(1)} s`}
-      {run.loadStartedAt==null && Number.isFinite(outputSpeedRpm) && ` · ${show(outputSpeedRpm,1)} rpm`}</p>}
+    <div className="hw-output-actions coupled-stop-actions">
+      <button className="button danger" disabled={!ready || !!run?.running || !canStopMotor}
+        onClick={()=>send('motor-current/stop-output',{},'电机输出已关闭',true)}><Icon name="stop" size={14}/>停止电机输出</button>
+      <button className="button danger" disabled={!ready || !canStopBoth}
+        onClick={()=>send('coupled-current/stop',{},'两路输出已关闭',true)}><Icon name="stop" size={14}/>停止两路输出</button>
+    </div>
   </section>;
 }
-export default React.memo(CoupledCurrentPanel);

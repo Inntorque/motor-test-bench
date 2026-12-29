@@ -3,6 +3,11 @@ import {eventData} from '../../browser/events.ts';
 
 let state=null,received=0,stream=null,revision=0;
 const listeners=new Set<(value: typeof state) => void>();
+const readings=new Set<(device:import('./types.ts').WorkbenchDevice)=>void>();
+export function subscribeReadings(callback:(device:import('./types.ts').WorkbenchDevice)=>void) {
+  readings.add(callback);
+  return ()=>{readings.delete(callback);};
+}
 const frameRows=new FrameBuffer();
 const frameListeners=new Set<() => void>();
 let frameConfig={},frameReset=false;
@@ -52,6 +57,10 @@ export function startDeviceStore(request) {
   stream=new EventSource('/api/v1/events');
   stream.addEventListener('open',()=>{void refresh();});
   stream.addEventListener('state',event=>{apply(eventData(event));});
+  stream.addEventListener('sensor_reading',event=>{
+    const reading=eventData<import('./types.ts').WorkbenchDevice>(event);
+    for(const callback of readings)callback(reading);
+  });
   stream.addEventListener('sensor_frames',event=>{
     const packet=eventData<{config: object; frames: [number, ...number[]][]}>(event);frameConfig=packet.config;
     frameRows.append(packet.frames);

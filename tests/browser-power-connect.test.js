@@ -5,7 +5,7 @@ import {utc,sleep} from '../browser/bytes.ts';
 
 async function fixture() {
   const data=new Map(),events=[];
-  const store={get:async key=>data.get(key),put:async(key,value)=>data.set(key,value),entries:async()=>[]};
+  const store={get:async key=>data.get(key),put:async(key,value)=>data.set(key,value),latest:async()=>[]};
   const env=new Bench({call:async()=>{throw Error('Unexpected I/O');}},store,()=>{});
   await env.subjects.initialize();
   env.motorConfig=async hint=>({device:'can-test',node:hint?.node??1});

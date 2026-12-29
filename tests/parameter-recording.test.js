@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rename, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {decodeFocSwitching} from '../browser/foc-protocol.ts';
+import {decodeMetadata} from '../browser/foc-protocol.ts';
 import {ParameterRecording,parameterRow} from '../browser/parameter-recording.ts';
 import {ParameterCsv} from '../desktop/archive.mjs';
 import {motorElectricalSample} from '../web/src/model.ts';
@@ -59,16 +59,17 @@ test('live electrical values use only fresh drive-board data and identify estima
   assert.equal(motorElectricalSample({...drive,connected:false},100.1).busCurrent,null);
 });
 
-test('switching frequency comes from board metadata and dead time requires an exact known image',()=>{
+test('FOC metadata identifies the image and PWM rate and only uses the 36 tick estimate for a 144 MHz clock',()=>{
   const meta=new Uint8Array(140), data=new DataView(meta.buffer);
-  data.setUint32(0,0x0970,true);
+  data.setUint32(0,0x09b7,true);
   data.setUint32(4,0xfcaa5792,true);
   data.setUint32(12,144_000_000,true);
   data.setUint32(16,20_000,true);
-  assert.deepEqual(decodeFocSwitching(meta,13),{imageCrc:'0xfcaa5792',pwmHz:20000,deadTimeNs:250});
-  assert.equal(decodeFocSwitching(meta,12).deadTimeNs,null);
-  data.setUint32(4,0xfcaabcde,true);
-  assert.equal(decodeFocSwitching(meta,13).deadTimeNs,null);
+  assert.deepEqual(decodeMetadata(meta).switching,{imageCrc:'0xfcaa5792',pwmHz:20000,deadTimeNs:250,deadTimeSource:'drive_profile_36_ticks'});
+  data.setUint32(12,0,true);
+  data.setUint32(16,0,true);
+  assert.equal(decodeMetadata(meta).switching.deadTimeNs,null);
+  assert.equal(decodeMetadata(meta).switching.pwmHz,null);
 });
 
 const archiveId='a'.repeat(32);

@@ -1,3 +1,4 @@
+import {Icon} from './BenchPlots.tsx';
 import React, {useEffect, useState} from 'react';
 
 export default function AutoSaveStatus({onOpen}: {onOpen: () => void}) {
@@ -24,7 +25,7 @@ export default function AutoSaveStatus({onOpen}: {onOpen: () => void}) {
   return <div className={`auto-save-status ${error?'save-failed':ready?'save-ready':''}`} aria-label="自动保存状态">
     <button className="button desktop-data-folder" onClick={onOpen} aria-label="打开数据目录" title={statusText}>
       <span className="auto-save-indicator" role="img" aria-label={statusText}/>
-      数据目录
+      <Icon name="folder" size={16}/><span className="folder-label">数据目录</span>
     </button>
     {error&&<div className="auto-save-error" role="alert">自动保存失败：{error}</div>}
   </div>;

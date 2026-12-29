@@ -1,5 +1,5 @@
 import {ModbusRtu} from './transports.ts';
-import {bytes, concat, crc16, finite, hex, now, SerialQueue, sleep, utc} from './bytes.ts';
+import {bytes, concat, crc16Value, finite, hex, now, SerialQueue, sleep, utc} from './bytes.ts';
 import {FrameBuffer} from '../web/src/frameBuffer.ts';
 export function supplyConfig(key, data) {
   const motor = key === 'motor-supply', protocol = motor ? 'ru' : 'ssj';
@@ -153,38 +153,43 @@ export class PowerChannel {
     });
   }
 }
-const crc0 = data => {
-  let crc = 0;
-  for (const byte of data) { crc ^= byte; for (let i = 0; i < 8; i++) crc = crc >> 1 ^ (crc & 1 ? 0xa001 : 0); }
-  return Uint8Array.of(crc & 255,crc >> 8);
-};
+const crcProfiles = [['modbus-ffff',0xffff],['ibm-0000',0]] as const;
 export class HexParser {
-  declare order;
-  declare pending;
-  declare profile;
-  declare size: number;
-
+  lastHex='';
+  order?:string;
+  profile?:string;
+  private pending?:string;
+  readonly size:number;
   buffer = new Uint8Array(); skipped = 0; streak = 0;
-  constructor(protocol) { this.size = protocol === 'hex6' ? 6 : 8; }
-  feed(chunk) {
-    this.buffer = concat(this.buffer,chunk); const result: [number, number, string][] = [];
-    while (this.buffer.length >= this.size) {
-      const frame = this.buffer.slice(0,this.size); let signature;
-      for (const [profile,checksum] of [['modbus-ffff',crc16],['ibm-0000',crc0]] as const) {
-        if (this.profile && this.profile !== profile || profile === 'ibm-0000' && !this.profile && !frame.slice(0,-2).some(Boolean)) continue;
-        const crc = checksum(frame.slice(0,-2)), order = hex(crc) === hex(frame.slice(-2)) ? 'low-first' : hex(crc.slice().reverse()) === hex(frame.slice(-2)) ? 'high-first' : null;
-        if (order && (!this.order || this.order === order)) { signature = `${profile}/${order}`; break; }
+  constructor(protocol:string) { this.size = protocol === 'hex6' ? 6 : 8; }
+  feed(chunk:Uint8Array) {
+    const data=this.buffer.length?concat(this.buffer,chunk):chunk;
+    const result: [number,number][]=[];
+    let offset=0,lastFrame:Uint8Array|undefined;
+    while (offset+this.size<=data.length) {
+      const frame=data.subarray(offset,offset+this.size),payload=frame.subarray(0,-2);
+      const first=frame[this.size-2],second=frame[this.size-1];
+      let signature:string|undefined;
+      for (const [profile,initial] of crcProfiles) {
+        if (this.profile && this.profile!==profile || !this.profile && initial===0 && !payload.some(Boolean)) continue;
+        const crc=crc16Value(payload,initial);
+        const low=crc===(first|second<<8),high=crc===(second|first<<8);
+        const order=low && this.order!=='high-first'?'low-first':high && this.order!=='low-first'?'high-first':null;
+        if (order) {signature=profile+'/'+order;break;}
       }
-      if (!signature) { this.buffer = this.buffer.slice(1); this.skipped++; this.streak = 0; this.pending = null; continue; }
-      this.buffer = this.buffer.slice(this.size);
-      if (this.pending !== signature) this.streak = 0;
-      this.pending = signature; this.streak++;
-      if (this.streak >= 3) [this.profile,this.order] = signature.split('/');
+      if (!signature) {offset++;this.skipped++;this.streak=0;this.pending=undefined;continue;}
+      lastFrame=frame;
+      offset+=this.size;
+      if (this.pending!==signature) this.streak=0;
+      this.pending=signature;
+      if (++this.streak===3) [this.profile,this.order]=signature.split('/');
       let torque, speed;
       if (this.size === 6) { torque = (frame[0] << 8 | frame[1]) * (frame[2] & 128 ? -1 : 1); speed = (frame[2] & 127) << 8 | frame[3]; }
       else { torque = frame[0] << 16 | frame[1] << 8 | frame[2]; if (torque & 0x800000) torque -= 0x1000000; speed = frame[3] << 16 | frame[4] << 8 | frame[5]; }
-      result.push([torque,speed,hex(frame)]);
+      result.push([torque,speed]);
     }
+    this.buffer=data.slice(offset);
+    if (lastFrame) this.lastHex=hex(lastFrame);
     return result;
   }
 }
@@ -245,16 +250,28 @@ export class TorqueSensor {
     this.frames.append(frames);
     this.rateCount += decoded.length;
     if (now() - this.rateAt >= 1) { this.rate = this.rateCount / (now() - this.rateAt); this.rateAt = now(); this.rateCount = 0; }
-    const [torque,speed,raw] = decoded.at(-1);
-    this.snapshot = {rawTorque:torque,rawSpeed:speed,torque:torque / 10 ** this.config.torqueDecimals,speed:speed / 10 ** this.config.speedDecimals,torqueDecimals:this.config.torqueDecimals,speedDecimals:this.config.speedDecimals,receivedAt:timestamp,config:{...this.config},framesReceived:this.sequence,frameRateHz:this.rate,targetRateHz:1000,crcOrder:this.parser.order,crcProfile:this.parser.profile,resyncBytes:this.parser.skipped,bufferedFrames:this.frames.length,logs:[{tx:'',rx:raw}]};
+    const [torque,speed] = decoded.at(-1);
+    this.snapshot = {rawTorque:torque,rawSpeed:speed,torque:torque / 10 ** this.config.torqueDecimals,speed:speed / 10 ** this.config.speedDecimals,torqueDecimals:this.config.torqueDecimals,speedDecimals:this.config.speedDecimals,receivedAt:timestamp,config:{...this.config},framesReceived:this.sequence,frameRateHz:this.rate,targetRateHz:1000,crcOrder:this.parser.order,crcProfile:this.parser.profile,resyncBytes:this.parser.skipped,bufferedFrames:this.frames.length,logs:[{tx:'',rx:this.parser.lastHex}]};
     this.pendingFrames.push(...frames);
   }
   flushFrames() {
     if (this.pendingFrames?.length) this.observe?.('sensor_frames',{config:this.config,streamId:this.streamId,batchId:++this.batchId,frames:this.pendingFrames.splice(0)});
   }
+  private reading?:Promise<ReturnType<TorqueSensor['status']>>;
+  get pollReady() { return !!this.transport && !!this.snapshot && !this.parser && !this.reading; }
   async read() {
     if (this.parser) return this.status();
-    const words = await this.transport.exchange(3,0,4), torque = (words[0] << 16 | words[1]) | 0, speed = (words[2] << 16 | words[3]) | 0;
+    if (this.reading) return this.reading;
+    const task=this.readModbus();
+    this.reading=task;
+    try {return await task;} finally {if (this.reading===task) this.reading=undefined;}
+  }
+  private async readModbus() {
+    const transport=this.transport;
+    const words = await transport.exchange(3,0,4), torque = (words[0] << 16 | words[1]) | 0, speed = (words[2] << 16 | words[3]) | 0;
+    if (transport!==this.transport) throw new Error('传感器连接已变化');
+    this.connected=true;
+    this.error='';
     this.snapshot = {rawTorque:torque,rawSpeed:speed,torque:torque / 10 ** this.config.torqueDecimals,speed:speed / 10 ** this.config.speedDecimals,torqueDecimals:this.config.torqueDecimals,speedDecimals:this.config.speedDecimals,receivedAt:utc(),config:{...this.config},logs:[]};
     return this.status();
   }
@@ -267,6 +284,7 @@ export class TorqueSensor {
     this.remove?.(); this.remove = null;
     if (this.opened) {await this.io.call('serial-close',{device:this.config.device});this.opened = false;}
     if (this.transport) await this.transport.close();
+    this.reading=undefined;
     this.transport = null; this.parser = null; this.connected = false; this.snapshot = null; this.config = null;
     return this.status();
   }

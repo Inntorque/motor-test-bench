@@ -7,7 +7,7 @@ function rig(t,{delay=()=>0,respond=true,speed=()=>100}={}) {
   let on=false,effective=0,serial=0,epoch=0;const commands=[],events=[];
   const motor={run:{running:false},device:{bus:{closed:false}},
     status(){return {connected:true,run:this.run,snapshot:{capabilities:{fields:(1<<2)|(1<<5)|(1<<6)|(1<<7)},motor:{output_on:this.run.running,fault:false,state:this.run.running?2:0,updated_at:utc()},encoder:{valid:true,stale:false},feedback:{speed_rpm:speed(coupled.run),position_deg:1,stale:false,position_stale:false,updated_at:utc(),position_at:utc()}}};},
-    async start(){this.run={running:true,phase:'running',mode:'dyno',limitReached:true,limitReachedAt:now()};},
+    async start(){this.run={running:true,phase:'running',mode:'speed',limitReached:true,limitReachedAt:now()};},
     async stop(){this.run.running=false;},
   };
   const power={config:{protocol:'ru',voltageDecimals:2,currentDecimals:3},status(){return {connected:true,config:this.config,snapshot:{status:128,receivedAt:utc()-.01,settings:[1,2400,20000],measured:[2400,1000]}};},async read(){return this.status();}};
@@ -35,7 +35,7 @@ function rig(t,{delay=()=>0,respond=true,speed=()=>100}={}) {
   const coupled=new CoupledCurrent(env);
   t.after(async()=>{await coupled.stop();await coupled.task;});
   const start=async(startNm=0,maxNm=.3,requestDelay=0)=>{
-    await coupled.start({mode:'torque_sweep',motorMode:'dyno',brake:{startNm,stepNm:.15,maxNm,intervalS:99}});
+    await coupled.start({mode:'speed',targetRpm:120,brake:{startNm,stepNm:.15,maxNm,intervalS:99}});
     await env.device.wait(()=>coupled.run.phase==='awaiting_load'||!coupled.run.running,1000,'not ready');
     assert.equal(coupled.run.phase,'awaiting_load',coupled.run.reason);
     assert.equal(coupled.run.characteristicPoints.length,0);
@@ -100,37 +100,6 @@ test('one signed sensor count is motion for a low-speed geared output',async t=>
   assert.match(coupled.run.reason,/标定范围内/);
   assert.equal(coupled.run.characteristicPoints[0].kind,'stage');
   assert.equal(coupled.run.stallEndpoint,undefined);
-});
-
-test('dyno uses the firmware default unless an explicit MBP budget fits the verified RU supply',async t=>{
-  const {coupled,env}=rig(t);
-  const power=env.channels['motor-supply'],requests=[];
-  const motorStatus=env.motor.status.bind(env.motor),startMotor=env.motor.start.bind(env.motor);
-  let capable=true;
-  env.motor.status=()=>{
-    const state=motorStatus();state.snapshot.capabilities.dynoBusBudget=capable;return state;
-  };
-  env.motor.start=async (request,budget)=>{requests.push({request,budget});await startMotor();};
-  const begin=(budget={})=>coupled.start({mode:'torque_sweep',motorMode:'dyno',brake:{startNm:0,stepNm:.1,maxNm:1},...budget});
-  const started=async()=>{
-    await env.device.wait(()=>coupled.run.phase==='awaiting_load'||!coupled.run.running,1000,'not ready');
-    assert.equal(coupled.run.phase,'awaiting_load',coupled.run.reason);
-    await coupled.stop(); await coupled.task;
-  };
-  await begin();await started();
-  assert.deepEqual(requests,[{request:{mode:'dyno'},budget:undefined}]);
-  await begin({busLimitA:5});await coupled.task;
-  assert.match(coupled.run.reason,/额定值或设定值读回/);
-  Object.assign(power.config,{ratingsVerified:true,ratedCurrent:20});
-  const readPower=power.read.bind(power);
-  power.read=async()=>{const data=await readPower();data.snapshot.settings=[1,2400,8000];return data;};
-  await begin({busLimitA:9});await coupled.task;
-  assert.match(coupled.run.reason,/电源上限 8 A/);
-  capable=false;await begin({busLimitA:7});await coupled.task;
-  assert.match(coupled.run.reason,/不支持测功母线预算/);
-  assert.equal(requests.length,1);
-  capable=true;await begin({busLimitA:8});await started();
-  assert.deepEqual(requests[1],{request:{mode:'dyno'},budget:{busLimitA:8,busVoltageV:24}});
 });
 
 test('losing brake feedback at the final deadline cannot be reported as a completed sweep',async t=>{

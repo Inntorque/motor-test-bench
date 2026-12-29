@@ -20,9 +20,37 @@ async function fixture(t,{bytes=bundle,release=descriptor()}={}){
   const root=await mkdtemp(join(tmpdir(),'bench-update-'));t.after(()=>rm(root,{recursive:true,force:true}));
   await writeFile(join(root,'release-public-key.pem'),key);await writeFile(join(root,'update-source.json'),JSON.stringify({repository:'Inntorque/motor-test-bench'}));
   const envelope=signed(release),requests=[];
-  const service=new UpdateService({root,version:'1.1.0',request:async url=>{requests.push(url);return new Response(url.endsWith('.json')?JSON.stringify(envelope):bytes);}});
-  return {root,service,requests,envelope};
+  const latest={tag_name:'v'+release.version,assets:[{name:`update-${process.platform}-${process.arch}.json`,state:'uploaded'}]};
+  const service=new UpdateService({root,version:'1.1.0',request:async url=>{
+    requests.push(url);
+    if(url.endsWith('/releases/latest'))return Response.json(latest);
+    return url.endsWith('.json')?Response.json(envelope):new Response(bytes);
+  }});
+  return {root,service,requests,envelope,latest};
 }
+test('a legacy Windows-only release has no update manifest and never triggers a missing download',async t=>{
+  const {service,requests,latest}=await fixture(t);
+  await service.check();
+  requests.length=0;
+  latest.tag_name='windows-v0.2.0-20261019';
+  latest.assets=[{name:'TorqueWorkbench-Windows-x64.zip',state:'uploaded'}];
+  assert.equal(await service.check(),null);
+  assert.deepEqual(service.missingManifest,{tag:latest.tag_name,name:`update-${process.platform}-${process.arch}.json`});
+  assert.deepEqual(requests,['https://api.github.com/repos/Inntorque/motor-test-bench/releases/latest']);
+  await assert.rejects(service.stage(),/没有待更新/);
+});
+test('a missing repository or a listed but missing attachment is still an error',async t=>{
+  const {service,root,latest}=await fixture(t);
+  for(const metadataOk of [false,true]){
+    const updater=new UpdateService({root,version:service.version,fetcher:async url=>{
+      if(!metadataOk||!url.endsWith('/latest'))return new Response(null,{status:404});
+      const response=Response.json(latest);
+      return Object.defineProperty(response,'url',{value:url});
+    }});
+    await assert.rejects(updater.check(),metadataOk?/签名更新清单.*404/:/发布信息.*404/);
+    assert.equal(updater.missingManifest,null);
+  }
+});
 test('download is verified before a separate explicit apply request; data and config remain untouched',async t=>{
   const {root,service,requests,envelope}=await fixture(t);
   await writeFile(join(root,'operator-data.txt'),'preserve');
@@ -33,7 +61,7 @@ test('download is verified before a separate explicit apply request; data and co
   assert.equal((await offline.staged()).version,'1.2.0');
   await offline.requestApply();assert.equal(await offline.staged(),null);assert.deepEqual(JSON.parse(await readFile(join(root,'updates/pending.json'),'utf8')),envelope);
   assert.equal(await readFile(join(root,'operator-data.txt'),'utf8'),'preserve');
-  assert.match(requests[0],/^https:\/\/github.com\/Inntorque\/motor-test-bench\/releases\/latest\/download\/update-/);
+  assert.equal(requests[1],`https://github.com/Inntorque/motor-test-bench/releases/download/v1.2.0/update-${process.platform}-${process.arch}.json`);
 });
 test('truncated or tampered downloads do not schedule an update',async t=>{
   for(const bytes of [bundle.subarray(0,4),Buffer.from('fixture packagX'),Buffer.alloc(100)]){

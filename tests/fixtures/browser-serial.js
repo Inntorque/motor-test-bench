@@ -1,4 +1,4 @@
-import {VirtualBoard} from './virtual-mbp.js';
+import {VirtualBoard} from './virtual-foc.js';
 import {slcanFrame,SlcanDecoder,ZqwlDecoder,zqwlFrame} from '../../browser/transports.ts';
 const state = window.__serialFixture = {board:new VirtualBoard(),authorizations:0,opens:0,writeCount:0,granted:false};
 const slcan = Boolean(window.__browserTestSlcan);
@@ -19,8 +19,7 @@ const port = {
       if (!slcan) {await state.board.call('serial-write',{data});return;}
       if (new TextDecoder().decode(data) === 'V\r') port.version();else decoder.push(data);
     }});
-    this.timer = setInterval(() => state.board.publish(),50);
   },
-  async close() {clearInterval(this.timer);},
+  async close() {},
 };
 Object.defineProperty(navigator,'serial',{configurable:true,value:{getPorts:async () => state.granted ? [port] : [],requestPort:async () => {state.authorizations++;state.granted = true;return port;},addEventListener() {}}});

@@ -11,7 +11,6 @@ export const bytes = (value: Uint8Array | ArrayBuffer | ArrayLike<number>) => va
 export const hex = (value: Iterable<number>) => [...value].map(n => n.toString(16).padStart(2, '0')).join('');
 export const view = (value: Uint8Array) => new DataView(value.buffer, value.byteOffset, value.byteLength);
 export const random32 = () => crypto.getRandomValues(new Uint32Array(1))[0] || 1;
-export const random64 = () => (BigInt(random32()) << 32n) | BigInt(random32());
 export const jsonText = (value: unknown) => JSON.stringify(value, (_, item) =>
   typeof item === 'bigint' ? item.toString() : item instanceof Uint8Array ? hex(item) : item);
 export const jsonValue = (value: unknown) => JSON.parse(jsonText(value));
@@ -33,21 +32,15 @@ export function pack(format: string, ...values: (number | bigint | boolean)[]) {
   });
   return data;
 }
-export function crc16(data: Iterable<number>) {
-  let crc = 0xffff;
+export function crc16Value(data: Iterable<number>,crc=0xffff) {
   for (const value of data) {
     crc ^= value;
     for (let bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (crc & 1 ? 0xa001 : 0);
   }
-  return pack('H', crc);
+  return crc;
 }
-export function crc32(data: Iterable<number>) {
-  let crc = 0xffffffff;
-  for (const value of data) {
-    crc ^= value;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
+export function crc16(data: Iterable<number>) {
+  return pack('H',crc16Value(data));
 }
 export function finite(value: unknown, name: string, low = -Infinity, high = Infinity) {
   const n = Number(value);

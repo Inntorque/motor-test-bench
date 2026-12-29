@@ -78,7 +78,7 @@ test('one-key scan identifies shuffled RS485 ports, refuses ambiguous roles and 
   t.after(() => clearInterval(timer));
   const scan = async journal => {
     const values = new Map([['output-journal',journal]]);
-    const store = {get:async key => values.get(key),put:async (key,value) => {values.set(key,value);},entries:async () => []};
+    const store = {get:async key => values.get(key),put:async (key,value) => {values.set(key,value);},latest:async()=>[]};
     const bench = new Bench(io,store,() => {});
     t.after(() => clearInterval(bench.sensor.frameTimer));
     await bench.initialize();

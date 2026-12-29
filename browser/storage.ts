@@ -1,3 +1,5 @@
+import {csvCell,exportRows} from './recording-export.ts';
+export {csvCell};
 import {characteristicFields,isOutputPoint} from './characteristic-points.ts';
 import {sensorColumns,motorColumns,supplyColumns,brakeColumns,alignedColumns,measurementFields,alignmentLimits} from './recording-data.ts';
 import type {RecordingContext} from './recording-data.ts';
@@ -11,9 +13,13 @@ export class BrowserStore {
   constructor(app) { this.prefix = app + ':'; }
   async open() {
     this.db = await new Promise((resolve,reject) => {
-      const request = indexedDB.open('inntorque-browser-tests',1);
-      request.onupgradeneeded = () => request.result.createObjectStore('data');
-      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+      const request = indexedDB.open('inntorque-browser-tests',2);
+      request.onupgradeneeded = event => {
+        const data=event.oldVersion===0?request.result.createObjectStore('data'):request.transaction.objectStore('data');
+        data.createIndex('startedAt','startedAt');
+      };
+      request.onblocked=()=>reject(new Error('请关闭其他测功机页面后重新打开以升级记录索引'));
+      request.onsuccess = () => {request.result.onversionchange=()=>request.result.close();resolve(request.result);}; request.onerror = () => reject(request.error);
     });
     return this;
   }
@@ -28,10 +34,29 @@ export class BrowserStore {
     });
   }
   get(key) { return this.transaction('readonly',store => store.get(this.prefix + key)); }
-  put(key,value) { return this.transaction('readwrite',store => store.put(jsonValue(value),this.prefix + key)); }
-  async entries(prefix) {
-    const range = IDBKeyRange.bound(this.prefix + prefix,this.prefix + prefix + '\uffff');
-    return this.transaction('readonly',store => store.getAll(range));
+  put(key:string,value:unknown) {
+    // IndexedDB clones plain sample rows. Avoid serializing each chunk twice.
+    return this.transaction('readwrite',store => store.put(key.startsWith('chunks:')?value:jsonValue(value),this.prefix + key));
+  }
+  count(prefix:string) {
+    const range=IDBKeyRange.bound(this.prefix+prefix,this.prefix+prefix+'\uffff');
+    return this.transaction('readonly',store=>store.count(range)) as Promise<number>;
+  }
+  latest(prefix:string,accept=(report)=>!!report?.id) {
+    const key=this.prefix+prefix;
+    return new Promise<any[]>((resolve,reject)=>{
+      const tx=this.db.transaction('data','readonly');
+      const request=tx.objectStore('data').index('startedAt').openCursor(null,'prev');
+      const reports=[];
+      request.onsuccess=()=>{
+        const cursor=request.result;
+        if (!cursor) return;
+        if (String(cursor.primaryKey).startsWith(key) && accept(cursor.value)) reports.push(cursor.value);
+        if (reports.length<200) cursor.continue();
+      };
+      tx.oncomplete=()=>resolve(reports);
+      tx.onabort=()=>reject(tx.error || new Error('读取历史记录失败'));
+    });
   }
 }
 const subjectGroups = {motor:'motors',driverBoard:'driverBoards',testSetup:'testSetups'} as const;
@@ -164,15 +189,15 @@ const fields = ['elapsed_s','recording_elapsed_s','source_recording_elapsed_s','
 const extraFields = ['timestamp_basis','sensor_stream_id','sensor_batch_id','sensor_frame_index','sensor_batch_size','run_id','test_kind','shaft_power_signed_W',...measurementFields];
 const allFields = [...new Set([...fields,...extraFields])];
 const alignedFields = [...new Set(['elapsed_s','recording_elapsed_s','pc_recorded_unix_s','timestamp_basis','run_id','test_kind','phase',...measurementFields,...fields.slice(fields.indexOf('motor_name'))])];
-export const csvCell = value => value == null ? '' : '"' + String(value).replaceAll('"','""') + '"';
 const desktopCsvHeaders = Object.fromEntries(Object.entries({
   'timeline.csv':allFields,'measurements.csv':alignedFields,'characteristics.csv':characteristicFields,
 }).map(([name,columns])=>[name,'\ufeff'+columns.join(',')+'\r\n']));
-const desktopArchiveRowsPerPart = 2048;
+export const rowsPerPart=2048;
+export const maxBufferedRows=65536;
 export class Recordings {
   declare phase;
   declare automatic: boolean;
-  declare source: () => Record<string, {connected?: boolean; snapshot?: ReturnType<import('./motor.ts').MotorDevice['snapshot']>}>;
+  declare source: () => Record<string, {connected?: boolean; snapshot?: {receivedAt:number;torque?:number;speed?:number}}>;
   declare stamps: {} | undefined;
   declare store;
   declare subject;
@@ -184,6 +209,19 @@ export class Recordings {
   private resumedAt = -Infinity;
   startedMonotonic = 0; hadMeasurements = false;
   private beforeFinalReport?: Promise<unknown>;
+  private pendingCount=0;
+  private finalizing=false;
+  private starting=false;
+  private flushing=false;
+  private historyCache?:Promise<any[]>;
+  private scheduleFlush() {
+    this.timer=setInterval(()=>{
+      if (this.flushing) return;
+      this.flushing=true;
+      const report=this.live;
+      void this.flush().catch(error=>{report.error=error.message;}).finally(()=>{this.flushing=false;});
+    },1000);
+  }
   live = null; buffer = []; queue = new SerialQueue(); part = 0;
   constructor(store,source,subject,automatic=false) { this.store = store; this.source = source; this.subject = subject; this.automatic = automatic; }
   async initialize() {
@@ -193,17 +231,41 @@ export class Recordings {
     }
   }
   status() { return this.live ? structuredClone(this.live) : null; }
-  async history() { return (await this.store.entries('reports:recordings:')).filter(value => value?.recordSchema === 2 && value.id).sort((a,b) => b.startedAt - a.startedAt).slice(0,200); }
+  async history() {
+    this.historyCache??=this.store.latest('reports:recordings:',value=>value?.recordSchema===2 && !!value.id);
+    try {
+      const reports=await this.historyCache;
+      return reports.map(report=>report.id===this.live?.id?this.status():report);
+    } catch(error) {this.historyCache=undefined;throw error;}
+  }
   async start(data: {name?: string; range?: number} = {}, subject = this.subject()) {
-    if (this.live?.running) throw new Error('已有首页记录，请先停止记录');
+    if (this.live?.running || this.finalizing || this.starting) throw new Error('已有首页记录，请先停止记录并等待保存');
+    this.starting=true;
+    try {return await this.begin(data,subject);}
+    finally {this.starting=false;}
+  }
+  private async begin(data:{name?:string;range?:number},subject) {
     const source = this.source();
     if (!this.automatic && !Object.values(source).some(channel => channel?.connected && utc() - (channel.snapshot?.receivedAt || 0) < 3)) throw new Error('请先连接并读取至少一个真实设备');
+    if (this.buffer.length || this.live?.error && !this.live?.droppedRows) await this.flush();
+    const previous=this.live;
+    this.pendingCount=0;
     const id = uid(); this.startedMonotonic = now(); this.hadMeasurements = false; this.buffer = []; this.part = 0; this.stamps = {};
     this.live = {id,recordSchema:2,hostApi:1,name:String(data.name || '工作台试验').slice(0,100),testSubject:structuredClone(subject),ratio:subject.testSetup?.ratio ?? null,range:data.range || (this.automatic ? null : 100),startedAt:utc(),running:true,state:'recording',reason:'',elapsedS:0,sourceAtStart:source,counts:{},files:{csv:`/api/recordings/files/${id}/timeline.csv`,jsonl:`/api/recordings/files/${id}/timeline.jsonl`,report:`/api/recordings/files/${id}/report.json`,characteristics:`/api/recordings/files/${id}/characteristics.csv`}};
     Object.assign(this.live,{dataFormat:3,timing:{sensor:'host receive time; frames received together may share timestamps; no invented 1 kHz timestamps',elapsed_s:'source receive UTC minus session start UTC, or monotonic recording time for events',recording_elapsed_s:'monotonic host recording time',source_recording_elapsed_s:'source receive UTC minus session start UTC; blank when unavailable'},alignment:{mode:'latest received snapshot at each 50 ms host poll; no interpolation or future samples',maxAgeSeconds:alignmentLimits},power:{shaft_power_W:'abs(T*n)/9550*1000, matches UI',shaft_power_signed_W:'T*n/9550*1000',supply_actual_power_W:'measured V * measured A'}});
-    const initial=this.store.put(`reports:recordings:${id}`,this.live);
-    if (!this.automatic) await initial;
-    this.timer = setInterval(() => { void this.flush().catch(error => { this.live.error = error.message; }); },1000);
+    const opening=this.status();
+    const initial=this.queue.run(()=>this.store.put('reports:recordings:'+id,opening));
+    if (!this.automatic) {
+      try {await initial;}
+      catch(error) {
+        this.live=previous;
+        this.buffer=[];
+        throw error;
+      }
+      this.historyCache=undefined;
+      if (!this.live.running) return this.status();
+    }
+    this.scheduleFlush();
     this.observe('configuration',{testSubject:subject,recordingId:id});
     if (this.automatic) await initial.catch(error=>{this.live.error=error.message;});
     return this.status();
@@ -216,6 +278,12 @@ export class Recordings {
   }
   observe(kind,payload) {
     if (!this.live?.running || this.paused || payload.receivedAt < this.resumedAt) return;
+    const count=kind==='sensor_frames'?payload.frames.length:1;
+    if (this.buffer.length+count>maxBufferedRows) {
+      this.live.droppedRows=(this.live.droppedRows||0)+count;
+      this.live.error='写入积压，部分数据未保存';
+      return;
+    }
     const report = this.live, subject = this.automatic ? this.subject() : report.testSubject, setup = subject.testSetup || {};
     if (this.automatic) { report.testSubject = subject; report.ratio = setup.ratio ?? null; }
     const stamp = utc(), elapsed = now() - this.startedMonotonic, context = this.context();
@@ -238,6 +306,7 @@ export class Recordings {
     }
     if (kind === 'torque_feedback') Object.assign(this.buffer.at(-1),brakeColumns(payload));
     report.counts[kind] = (report.counts[kind] || 0) + (kind === 'sensor_frames' ? payload.frames.length : 1); report.elapsedS = elapsed;
+    return this.buffer.at(-1);
   }
   capture(source?: ReturnType<Recordings['source']>) {
     if (!this.live?.running || this.paused) return;
@@ -246,8 +315,9 @@ export class Recordings {
       if (!channel?.connected || !channel.snapshot) continue;
       const snapshot = channel.snapshot;
       if (snapshot.receivedAt === this.stamps[key]) continue;
-      this.stamps[key] = snapshot.receivedAt; this.observe(key,snapshot);
-      const row = this.buffer.at(-1), ratio = this.live.ratio;
+      this.stamps[key] = snapshot.receivedAt;
+      const row=this.observe(key,snapshot),ratio=this.live.ratio;
+      if (!row) continue;
       if (key === 'current-motor') Object.assign(row,motorColumns(snapshot,ratio));
       else if (key === 'torque-sensor') Object.assign(row,sensorColumns(snapshot.torque,snapshot.speed));
       else if (key.endsWith('-supply')) Object.assign(row,supplyColumns(snapshot));
@@ -255,8 +325,8 @@ export class Recordings {
     this.hadMeasurements ||= Object.values(devices).some(device => !!device?.snapshot);
     if (this.hadMeasurements) {
       const stamp = utc();
-      this.observe('measurement',{receivedAt:stamp});
-      Object.assign(this.buffer.at(-1),alignedColumns(devices,stamp,this.live.ratio,this.context()),{timestamp_basis:'host_poll_latest'});
+      const row=this.observe('measurement',{receivedAt:stamp});
+      if (row) Object.assign(row,alignedColumns(devices,stamp,this.live.ratio,this.context()),{timestamp_basis:'host_poll_latest'});
     }
   }
 
@@ -266,14 +336,15 @@ export class Recordings {
       const report = this.status();
       let remaining = this.buffer.length;
       while (remaining > 0) {
-        const rows = this.buffer.slice(0,this.automatic ? Math.min(remaining,desktopArchiveRowsPerPart) : remaining);
+        this.pendingCount ||= Math.min(remaining,rowsPerPart);
+        const rows=this.buffer.slice(0,this.pendingCount);
         await this.store.put(`chunks:recordings:${report.id}:${String(this.part).padStart(10,'0')}`,{rows});
-        this.part++; this.buffer.splice(0,rows.length); remaining -= rows.length;
+        this.pendingCount=0; this.part++; this.buffer.splice(0,rows.length); remaining -= rows.length;
       }
       if (!report.running) await this.beforeFinalReport;
-      delete report.error;
+      if (!report.droppedRows) delete report.error;
       await this.store.put(`reports:recordings:${report.id}`,report);
-      delete this.live.error;
+      if (!this.live.droppedRows) delete this.live.error;
     });
   }
   async stop(id,resumeOnFailure=true,beforeReport?:Promise<unknown>,interrupted='') {
@@ -282,18 +353,22 @@ export class Recordings {
       this.beforeFinalReport=beforeReport;
       void beforeReport?.catch(()=>{});
       this.drain(); clearInterval(this.timer); this.capture(); this.live.running = false;
+      if (this.live.droppedRows) interrupted='存储写入积压，缺少 '+this.live.droppedRows+' 行';
       this.live.state = interrupted ? 'interrupted' : 'complete';
       if (interrupted) this.live.reason = interrupted;
       this.live.finishedAt = utc();
     }
+    this.finalizing=true;
     try { await this.flush(); }
     catch (error) {
+      this.live.error=error.message;
       if (this.automatic && resumeOnFailure) {
         this.live.running = true; this.live.state = 'recording'; delete this.live.finishedAt;
-        this.timer = setInterval(() => { void this.flush().catch(error => { this.live.error = error.message; }); },1000);
+        this.scheduleFlush();
       }
       throw error;
-    }
+    } finally {this.finalizing=false;}
+    this.historyCache=undefined;
     return this.status();
   }
   async file(id,name) {
@@ -301,10 +376,10 @@ export class Recordings {
     const report = await this.store.get(`reports:recordings:${id}`);
     if (!report) throw new Error('记录不存在');
     if (name === 'report.json') return {body:JSON.stringify(report,null,2),type:'application/json'};
-    const chunks = await this.store.entries(`chunks:recordings:${id}:`), rows = chunks.flatMap(chunk => chunk.rows);
-    if (name === 'characteristics.csv') return {body:'\ufeff'+characteristicFields.join(',')+'\r\n'+rows.filter(row=>row.source==='characteristic_point' && isOutputPoint(row)).map(row=>characteristicFields.map(field=>csvCell(row[field])).join(',')+'\r\n').join(''),type:'text/csv'};
-    if (name === 'timeline.jsonl') return {body:rows.map(row => JSON.stringify(row)).join('\n') + '\n',type:'application/x-ndjson'};
-    if (name === 'timeline.csv') return {body:'\ufeff' + allFields.join(',') + '\r\n' + rows.map(row => allFields.map(field => csvCell(row[field])).join(',')).join('\r\n'),type:'text/csv'};
+    const prefix='chunks:recordings:'+id+':';
+    if (name==='characteristics.csv') return exportRows(this.store,prefix,'csv',characteristicFields,row=>row.source==='characteristic_point' && isOutputPoint(row));
+    if (name==='timeline.jsonl') return exportRows(this.store,prefix,'jsonl');
+    if (name==='timeline.csv') return exportRows(this.store,prefix,'csv',allFields);
     throw new Error('记录文件不存在');
   }
 }

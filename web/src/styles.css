@@ -1254,6 +1254,10 @@ h1 {
 .empty-records button {
   margin-top: 8px;
 }
+.record-exports { display: flex; gap: 5px; }
+.record-search, .sx-suite .record-search { display: flex; align-items: center; gap: 7px; margin-left: auto; padding: 0 10px; border: 1px solid #cbd7e6; background: white; border-radius: 6px; color: var(--muted); }
+.record-search:focus-within { border-color: var(--blue); box-shadow: 0 0 0 2px #215fbd1a; }
+.record-search input[type=search] { width: clamp(170px,22vw,330px); font-size: 13px; border: 0; outline: 0; padding: 7px 0; }
 .records-table-wrap {
   overflow: auto;
   border-radius: 7px;
@@ -3075,11 +3079,6 @@ h1 {
   }
 }
 
-.motor-current-panel .control-title { justify-content: space-between; }
-.motor-current-readings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.motor-current-panel .hw-form-grid { margin-bottom: 10px; }
-.motor-current-panel .hw-output-actions { flex-wrap: wrap; }
-
 .connection-notice {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -3214,34 +3213,7 @@ h1 {
   .hw-sensor-details .hw-supply-title { min-width: 120px; }
 }
 
-/* Only the current-loop panel: paired readings and a single row of step inputs. */
-.motor-current-panel.control-panel { padding: 14px 12px 10px; }
-.motor-current-panel .control-title { margin-bottom: 8px; gap: 6px; }
-.motor-current-panel .control-title > div > span { margin-top: 2px; }
-.motor-current-panel .hw-connection-actions { margin-top: 0; gap: 6px; }
-.motor-current-panel .hw-connection-actions .button { min-height: 32px; padding: 6px 9px; }
-.motor-current-panel .motor-connection-info { margin-top: 6px; line-height: 1.5; }
-.motor-current-panel .motor-output-state {
-  display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px;
-  margin: 8px 0 0; padding: 6px 8px; border: 1px solid #e4eaf0;
-  border-radius: 5px; color: #68778a; font-size: 11px; line-height: 1.5;
-}
-.motor-current-panel .motor-output-state strong { color: #27384e; font-size: 12px; }
-.motor-current-panel .motor-current-readings { padding: 8px 0; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.motor-current-panel .motor-current-readings > div { padding: 6px 8px; }
-.motor-current-panel .motor-current-readings > div > span { margin-bottom: 3px; line-height: 1.4; }
-.motor-current-panel .motor-current-readings > div > strong { font-size: 15px; line-height: 1.25; }
-.motor-current-panel .motor-current-readings > div > strong + span { margin: 2px 0 0; font-size: 9px; }
-.motor-current-panel .hw-form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 4px 0 8px; }
-.motor-current-panel .hw-form-grid label { gap: 4px; font-size: 10px; }
-.motor-current-panel .hw-form-grid input { min-height: 34px; padding: 6px; font-size: 12px; }
-.motor-current-panel .motor-current-help { margin: 0 0 8px; color: #68778a; font-size: 11px; }
-.motor-current-panel .motor-current-help > summary { cursor: pointer; padding: 3px 0; }
-.motor-current-panel .motor-current-help .hw-safety-note { margin-top: 4px; }
-.motor-current-panel .hw-output-actions { margin-top: 8px; gap: 6px; }
-.motor-current-panel .hw-output-actions .button { min-height: 36px; padding: 7px 9px; }
-.motor-current-panel > .hw-readback, .motor-current-panel > .hw-safety-note { margin-top: 6px; }
-
+/* Motor controls and brake loading */
 .coupled-current-panel { padding: 14px 12px; }
 .coupled-current-panel .control-title { margin-bottom: 10px; }
 .coupled-device { padding: 9px 0; border-top: 1px solid #e4eaf0; }
@@ -3249,17 +3221,11 @@ h1 {
 .coupled-device-title > span { color: #68778a; font-size: 10px; }
 .coupled-current-panel .hw-form-grid { margin-top: 7px; gap: 8px; }
 .coupled-current-panel .hw-form-grid input { min-height: 34px; padding: 6px 8px; }
-.coupled-current-panel .coupled-duration { grid-template-columns: 1fr; padding-top: 8px; border-top: 1px solid #e4eaf0; }
 .coupled-current-panel .hw-output-actions { margin-top: 10px; gap: 6px; }
 .coupled-current-panel .hw-output-actions .button { min-height: 36px; padding: 7px 8px; }
 .coupled-help { color: #68778a; font-size: 11px; margin-top: 8px; }
-.coupled-help > summary, .motor-single-controls > summary { cursor: pointer; }
-.motor-single-controls { min-width: 0; }
-.motor-single-controls > summary { padding: 10px 12px; color: #40536b; background: #fff; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
-.motor-single-controls[open] > summary { margin-bottom: 8px; }
 @media (max-width: 850px) {
-  .control-area > .coupled-current-panel,
-  .control-area > .motor-single-controls { grid-column: 1 / -1; }
+  .control-area > .coupled-current-panel { grid-column: 1 / -1; }
 }
 .torque-characteristics .characteristic-load-svg { font-size:12px; fill:#24364b; font-weight:600; }
 
@@ -3298,3 +3264,42 @@ h1 {
 .current-reading .current-iq strong { font-size: 23px; }
 .current-reading .current-phases { border-top: 1px solid var(--border); padding-top: 5px; margin: 5px 0; }
 .current-reading .reading-foot { white-space: normal; }
+
+.coupled-current-panel .hw-form-grid {grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+.coupled-current-panel .hw-form-grid select {width:100%;min-height:30px}
+.motor-zero,.motor-check {display:flex;align-items:center;gap:6px;font-size:12px;color:#314258}
+.motor-zero {justify-content:space-between}
+.motor-zero .button {font-size:12px;padding:5px 8px}
+.motor-check input {accent-color:#2261c1}
+.coupled-current-panel .stage-progress {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:10px 0 4px;gap:5px}
+.coupled-current-panel .stage-progress div {min-width:0}
+.coupled-current-panel .stage-progress dt {font-size:11px;color:#516479}
+.coupled-current-panel .stage-progress dd {font-size:14px;line-height:1.5;font-weight:600;font-variant-numeric:tabular-nums;margin:2px 0;color:#183456}
+.coupled-current-panel .motor-feedback {padding:7px 6px 4px;background:#f2f6fa;border-radius:5px}
+.coupled-current-panel .control-title {justify-content:space-between;font-size:12px;color:#536479}
+.coupled-current-panel :is(.coupled-stage-actions,.coupled-stop-actions) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+:root:not(.desktop-app) .hardware-app {
+  .workspace-grid { margin-bottom: 16px; scroll-margin-top: 66px; }
+  .chart-panel .plot-wrap, .chart-panel .plot { min-height: 235px; }
+  .chart-panel .plot-empty { gap: 6px; }
+  .chart-panel .plot-empty > p { font-size: 13px; color: #556a84; }
+  .control-title h2, .panel-heading h2, .drive-note { display: flex; align-items: center; gap: 7px; }
+  .drive-note { font-size: 12px; padding: 8px; border-radius: 6px; background: #edf5ff; color: #385e90; }
+  .motor-check input { width: 16px; height: 16px; }
+  .coupled-motor label:only-child { grid-column: 1 / -1; }
+  .coupled-stop-actions { position: sticky; bottom: 0; padding: 8px 0; background: white; }
+  .metric-tabs select { border: 1px solid #d1dce8; border-radius: 6px; padding: 5px; font-size: 13px; }
+  .metric-tabs { align-items: center; flex-wrap: wrap; }
+}
+.plot-cursor [role=slider] { cursor: crosshair; }
+.plot .plot-cursor text { font: 12px ui-monospace, monospace; fill: #fff; }
+.plot-empty .empty-signal { color: #3479df; }
+.encoder-compare .encoder-badge[data-live=false] { color: #566b86; background: #edf2f8; }
+.coupled-current-panel .coupled-mode {display:flex;align-items:center;gap:8px;font-size:12px;color:#314258}
+.coupled-current-panel .coupled-mode select {flex:1;min-width:0;padding:6px 8px;border:1px solid #cdd9e4;border-radius:5px;background:white;color:#152f4d}
+.coupled-current-panel .hw-readback {font-size:12px;margin:6px 0}
+.coupled-current-panel .motor-zero {margin:6px 0}
+.coupled-current-panel .hw-form-grid label {min-width:0}
+.coupled-current-panel .hw-form-grid input {width:100%;min-width:0}
+.coupled-current-panel .hw-inline-error {overflow-wrap:anywhere}
+.coupled-current-panel .coupled-help {font-size:12px;line-height:1.55}

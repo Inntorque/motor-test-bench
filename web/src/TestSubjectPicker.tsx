@@ -42,7 +42,7 @@ async function request(action = '', body?:object) {
   return data;
 }
 
-export default function TestSubjectPicker() {
+export default function TestSubjectPicker({triggerRef}: {triggerRef?:React.Ref<HTMLButtonElement>}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const revision = useRef(0);
   const [catalog,setCatalog] = useState<Catalog>(EMPTY);
@@ -134,7 +134,7 @@ export default function TestSubjectPicker() {
   const validRatio = Number.isFinite(Number(ratio)) && Number(ratio)>=0.000001;
   const choosingDisabled = busy || !ready || !!editor;
   return <div className="test-subject-picker">
-    <button className="button subject-trigger" aria-label="选择电机和驱动板" aria-haspopup="dialog" title={title} onClick={open}>
+    <button ref={triggerRef} className="button subject-trigger" aria-label="选择电机和驱动板" aria-haspopup="dialog" title={title} onClick={open}>
       <span>{title}</span><span aria-hidden="true">⌄</span>
     </button>
     {createPortal(<dialog ref={dialog} className="subject-dialog" aria-label="电机与驱动板" onCancel={event=>{if(busy)event.preventDefault();}}

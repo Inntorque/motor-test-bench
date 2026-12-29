@@ -1,4 +1,3 @@
-export type FocAppId = 'foc-7010' | 'foc-5014' | 'foc-8513';
 export type AppId = 'dynamometer';
 export type IoMethod = 'archive-write' | 'parameter-write' | 'ports' | 'can-config' | 'serial-open' | 'serial-close' | 'serial-write' | 'usb-open' | 'usb-close' | 'usb-send';
 export interface IoArguments {

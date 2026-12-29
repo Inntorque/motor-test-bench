@@ -187,15 +187,3 @@ func recordError(root string, err error) {
 	}
 	_ = writeJSON(filepath.Join(root, "updates", "last-error.json"), map[string]string{"error": err.Error(), "time": time.Now().Format(time.RFC3339)})
 }
-func main() {
-	exe, err := os.Executable()
-	if err != nil {
-		os.Exit(1)
-	}
-	root := filepath.Dir(exe)
-	if err = run(root); err != nil {
-		recordError(root, err)
-		showError("测功机启动或更新失败。请查看软件目录 logs/launcher.log。\n" + err.Error())
-		os.Exit(1)
-	}
-}

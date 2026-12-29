@@ -38,7 +38,9 @@ export function parameterRow(stamp, elapsed: number | undefined, drive = null, t
     bus_voltage_V:number(feedback?.vbus_v),bus_current_A:number(feedback?.bus_current_a),
     bus_current_board_estimated_A:number(electrical?.estimatedBusCurrentA),
     board_adc_time_us_low32:number(electrical?.sampleTimeLowUs),
-    torque_Nm:number(sensor?.torque),sensor_speed_rpm:number(sensor?.speed),rotor_speed_rpm:number(feedback?.speed_rpm),
+    torque_Nm:number(sensor?.torque),sensor_speed_rpm:number(sensor?.speed),rotor_speed_rpm:motor?.outputAxis?null:number(feedback?.speed_rpm),
+    output_speed_rpm:motor?.outputAxis?number(feedback?.speed_rpm):null,output_position_deg:motor?.outputAxis?number(feedback?.position_deg):null,
+    motor_mode:motor?.motor?.mode??null,...targetColumns(motor),
     board_temperature_C:boardTemp,
     switching_frequency_Hz:motor?.switching?.pwmHz ?? null,
     switching_frequency_source:motor?.switching?.pwmHz != null ? motor.switching.switchingFrequencySource ?? 'drive_foc_metadata' : null,
@@ -56,17 +58,24 @@ export function sensorColumns(torque, speed) {
   return {torque_Nm:number(torque),sensor_speed_rpm:number(speed),shaft_power_W:kw == null ? null : kw * 1000,
     shaft_power_signed_W:Number.isFinite(torque) && Number.isFinite(speed) ? torque * speed / 9550 * 1000 : null};
 }
+function targetColumns(snapshot) {
+  const target=snapshot?.control?.target;
+  return {target_speed_rpm:number(target?.targetRpm),target_iq_A:number(target?.targetA),
+    mit_speed_rpm:number(target?.speedRpm),mit_limit_Nm:number(target?.limitNm),mit_direction:number(target?.direction),
+    mit_position_deg:number(target?.positionDeg),mit_a_deg:number(target?.aDeg),mit_b_deg:number(target?.bDeg),
+    mit_cycle_target_deg:number(snapshot?.feedback?.cycleTargetDeg)};
+}
 export function motorColumns(snapshot, ratio) {
   const feedback = snapshot.feedback || {}, live = feedback.stale === false;
   const phase = snapshot.phaseCurrent || {}, phaseLive = phase.stale === false;
   const position = feedback.position_stale === false ? number(feedback.position_deg) : null;
   const speed = live ? number(feedback.speed_rpm) : null;
-  return {commanded_iq_A:scaled(snapshot.control?.iq_target_ma,3),
+  return {...targetColumns(snapshot),commanded_iq_A:scaled(snapshot.control?.iq_target_ma,3),
     actual_iq_A:live ? number(feedback.iq_a) : null,actual_id_A:live ? number(feedback.id_a) : null,
     reported_iq_reference_A:live ? number(feedback.iq_reference_a) : null,
     phase_a_A:phaseLive ? scaled(phase.ia_mA,3) : null,phase_b_A:phaseLive ? scaled(phase.ib_mA,3) : null,phase_c_A:phaseLive ? scaled(phase.ic_mA,3) : null,
-    rotor_position_deg:position,output_position_deg:position != null && ratio > 0 ? position / ratio : null,
-    rotor_speed_rpm:speed,output_speed_rpm:speed != null && ratio > 0 ? speed / ratio : null,
+    rotor_position_deg:snapshot.outputAxis?null:position,output_position_deg:snapshot.outputAxis?position:position != null && ratio > 0 ? position / ratio : null,
+    rotor_speed_rpm:snapshot.outputAxis?null:speed,output_speed_rpm:snapshot.outputAxis?speed:speed != null && ratio > 0 ? speed / ratio : null,
     motor_ntc_C:snapshot.ntc?.valid === true ? number(snapshot.ntc.temp_c) : null,
     motor_output_on:snapshot.motor?.output_on ?? null,motor_mode:snapshot.motor?.mode ?? null,motor_fault:snapshot.motor?.fault ?? null,
     motor_sample_sequence:feedback.sampleSeq ?? null,motor_device_time_us:feedback.deviceTimeUs ?? null,motor_boot_id:snapshot.bootId ?? null};

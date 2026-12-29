@@ -12,11 +12,11 @@ const workerUrl = new URL('worker.js',script.src);
 workerUrl.search = new URL(script.src).search;
 const worker = new Worker(workerUrl,{type:'module',name:`inntorque-${app}`});
 const fetchNetwork = window.fetch.bind(window), NativeEventSource = window.EventSource;
-const pending = new Map(), streams = new Set<EventTarget>(); let nextRequest = 0,canDevice = '',node = 1;
+const pending = new Map(), streams = new Set<EventTarget>(); let nextRequest = 0,canDevice = '',node = 0;
 let resolveReady,rejectReady;
 const ready = new Promise((resolve,reject) => {resolveReady = resolve;rejectReady = reject;});
 const bar = document.createElement('div'); bar.id = 'inntorque-browser-access';
-bar.innerHTML = '<span>浏览器直接连接</span><button type="button" data-serial>授权串口</button><button type="button" data-usb>授权 USB-CAN</button><label>CAN <select aria-label="CAN适配器"><option value="">自动选择</option></select></label><label>CAN 速率 <select aria-label="CAN速率"><option value="500000">500 kbit/s</option><option value="1000000">1 Mbit/s</option></select></label><label>节点 <input aria-label="CAN节点" type="number" min="0" max="63" style="width:3.2em"></label><span role="status">正在初始化…</span>';
+bar.innerHTML = '<span>浏览器直接连接</span><button type="button" data-serial>授权串口</button><button type="button" data-usb>授权 USB-CAN</button><label>CAN <select aria-label="CAN适配器"><option value="">自动选择</option></select></label><label>CAN 速率 <select aria-label="CAN速率"><option value="500000">500 kbit/s</option><option value="1000000">1 Mbit/s</option></select></label><label>节点 <input aria-label="CAN节点" type="number" min="0" max="15" style="width:3.2em"></label><span role="status">正在初始化…</span>';
 if (desktop) {
   bar.querySelector('span').textContent = 'INNTORQUE · 测功机';
   document.title = 'Inntorque 测功机';
@@ -31,9 +31,9 @@ const status = bar.querySelector('[role=status]'), select = bar.querySelector('s
 bar.querySelector<HTMLButtonElement>('[data-serial]')!.title = 'CANable2（SLCAN）、ZQWL 与 USB-RS485 均使用串口授权';
 bar.querySelector<HTMLButtonElement>('[data-usb]')!.title = '仅 gs_usb / candleLight；CANable2 串口固件请使用“授权串口”';
 const bitrateSelect = bar.querySelector<HTMLSelectElement>('[aria-label="CAN速率"]')!;
-if (localStorage.getItem('motor-can-bitrate') === '1000000') bitrateSelect.value = '1000000';
+bitrateSelect.value = localStorage.getItem('motor-can-bitrate')==='500000'?'500000':'1000000';
 bitrateSelect.onchange = () => localStorage.setItem('motor-can-bitrate',bitrateSelect.value);
-select.onchange = () => {canDevice = select.value;}; nodeInput.onchange = () => {node = Number(nodeInput.value);};
+select.onchange = () => {canDevice = select.value;}; nodeInput.onchange = () => {node = nodeInput.valueAsNumber;};
 const access = new DeviceAccess((message,transfer) => worker.postMessage(message,transfer || []),() => {
   refreshPorts();
   window.dispatchEvent(new Event('inntorque-ports-changed'));

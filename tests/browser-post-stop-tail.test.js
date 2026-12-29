@@ -37,7 +37,7 @@ test('disconnect ends observation without inventing a zero',async()=>{
 test('next trial cancels and closes the preceding owned recording first',async()=>{
   const f=fixture(); await f.runner.stop();
   f.runner.task=(async()=>{await f.runner.collectStopTail('record-1');await f.recordings.stop('record-1');})();
-  await assert.rejects(f.runner.start({mode:'torque_sweep',brake:{}}));
+  await assert.rejects(f.runner.start({mode:'speed',targetRpm:120,brake:{}}));
   assert.equal(f.recordings.live.running,false);
   assert.ok(f.calls.includes('record-stop:record-1'));
   assert.equal(f.runner.run.postStopZero,undefined);

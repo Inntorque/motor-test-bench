@@ -11,12 +11,12 @@ async function fixture(t) {
   const writes=[], motor=bench.motor, brake=bench.channels['brake-supply'];
   motor.status=()=>({connected:true,run:motor.run});
   motor.start=async data=>{
-    assert.equal(data.mode,'current_loop');
+    assert.equal(data.mode,'current');
     writes.push(['motor-start',data.targetA]);
-    Object.assign(motor.run,{id:'test-run',running:true,phase:'running',independent:data.independent});
+    Object.assign(motor.run,{id:'test-run',mode:data.mode,running:true,phase:'running',independent:data.independent});
   };
   motor.stop=async()=>{writes.push(['motor-stop']);motor.run.running=false;return motor.status();};
-  bench.device.setControlCurrent=async value=>writes.push(['motor-target',value]);
+  motor.update=async ({targetA})=>{writes.push(['motor-target',targetA]);return motor.status();};
   brake.config={};
   let energized=false;
   brake.status=()=>({connected:true,snapshot:{status:energized?128:0,receivedAt:utc()}});
@@ -48,9 +48,9 @@ test('fixed brake output and independent Iq can be started and stopped in either
   auto.capture();
   assert.equal(auto.live.counts.measurement,undefined);
   assert.equal(bench.recordings.live,null);
-  await assert.rejects(post('coupled-current/start',{mode:'torque_sweep'}),/已有输出任务/);
-  await post('motor-current/start',{mode:'current_loop',targetA:2});
-  await post('motor-current/target',{id:motor.run.id,targetA:1.5});
+  await assert.rejects(post('coupled-current/start',{mode:'current',targetA:2}),/已有输出任务/);
+  await post('motor-current/start',{mode:'current',targetA:2});
+  await post('motor-current/target',{id:motor.run.id,mode:'current',targetA:1.5});
   assert.equal(brake.status().snapshot.status,128);
   await post('brake-current/fixed-output',{on:false});
   assert.equal(motor.run.running,true);

@@ -13,7 +13,7 @@ const SERIES=[
 ];
 
 export function characteristicPlotData(loadRun, torqueLimit='', powerLimit='', speedLimit='') {
-  const points=loadRun?.mode==='torque_sweep' && loadRun.loadStartedAt && [1,2].includes(loadRun.characteristicSchema)
+  const points=loadRun?.loadStartedAt && [1,2].includes(loadRun.characteristicSchema)
     ? (loadRun.characteristicPoints || []).filter(isOutputPoint) : [];
   const stop=points.find(point=>point.kind==='stall') || null;
   const autoTorque=characteristicAutoUpper(points,'torque',1,1,1.02);
